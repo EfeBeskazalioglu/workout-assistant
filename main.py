@@ -1,5 +1,7 @@
+from contextlib import contextmanager
 from datetime import date
 import logging
+import gradio as gr
 from sqlalchemy.orm import selectinload
 from fastapi import FastAPI,HTTPException
 from pydantic import BaseModel,ValidationError,Field
@@ -7,6 +9,7 @@ from workout_parser import WorkoutParser
 from database import SessionLocal, WorkoutDB, ExerciseDB
 from instructor.core import InstructorRetryException
 from config import settings
+from ui import build_ui
 app = FastAPI()
 
 logging.basicConfig(
@@ -37,41 +40,61 @@ class WorkoutOut(BaseModel):
 parser = WorkoutParser(api_key=settings.llm_api_key.get_secret_value(),model=settings.llm_model,timeout=settings.timeout,base_url=settings.llm_base_url)
 logger.info("LLM model=%s base_url=%s timeout=%.2f",settings.llm_model,settings.llm_base_url,settings.timeout)
 
-def parse_or_error(text):
+@contextmanager
+def llm_errors_as_http():
     try:
-        return parser.parse(text)
+        yield
     except ValidationError:
         raise HTTPException(status_code=422,detail="Be more specific about your workout!")
     except InstructorRetryException:
         raise HTTPException(status_code=503,headers={"Retry-After":"30"},detail="Try again some time later.")
-    
+
+class WorkoutSaveError(RuntimeError):
+    """Saving or converting an already parsed workout failed: a bug on our side, not bad user input."""
+
+def create_workout(text: str) -> WorkoutOut:
+    """Parse text, save it and return the saved workout.
+    Raises ValidationError / InstructorRetryException from the parser as-is.
+    A ValidationError after parsing is raised as WorkoutSaveError, so callers
+    can treat every ValidationError they see as "bad input"."""
+    record = parser.parse(text)
+
+    try:
+        workout = WorkoutDB(workout_date=record.workout_date)
+
+        for e in record.exercises:
+            exercise = ExerciseDB(exercise=e.exercise_name,sets=e.sets,reps=e.reps,weight=e.weight,unit=e.unit,rpe=e.rpe)
+            workout.exercises.append(exercise)
+
+        with SessionLocal() as session:
+            session.add(workout)
+            session.commit()
+            session.refresh(workout)
+            return WorkoutOut.model_validate(workout)
+    except ValidationError as e:
+        raise WorkoutSaveError("saved workout does not match WorkoutOut") from e
+
+def list_workouts() -> list[WorkoutOut]:
+    with SessionLocal() as session:
+        workouts = session.query(WorkoutDB).options(selectinload(WorkoutDB.exercises)).all()
+        return [WorkoutOut.model_validate(w) for w in workouts]
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
 @app.post("/parse")
 def parse_workout(request: ParseRequest):
-    return parse_or_error(text=request.text)
+    with llm_errors_as_http():
+        return parser.parse(request.text)
 
 @app.post("/workouts",response_model=WorkoutOut)
-def create_workout(request: ParseRequest):
-    record = parse_or_error(text=request.text)
-
-    workout = WorkoutDB(workout_date=record.workout_date)
-
-    for e in record.exercises:
-        exercise = ExerciseDB(exercise=e.exercise_name,sets=e.sets,reps=e.reps,weight=e.weight,unit=e.unit,rpe=e.rpe)
-        workout.exercises.append(exercise)
-
-    with SessionLocal() as session:
-        session.add(workout)
-        session.commit()
-        session.refresh(workout)
-        return WorkoutOut.model_validate(workout)
+def create_workout_endpoint(request: ParseRequest):
+    with llm_errors_as_http():
+        return create_workout(request.text)
 
 @app.get("/workouts",response_model=list[WorkoutOut])
-def list_workouts():
-    with SessionLocal() as session:
-        workouts = session.query(WorkoutDB).options(selectinload(WorkoutDB.exercises)).all()
-        return workouts
+def list_workouts_endpoint():
+    return list_workouts()
 
+app = gr.mount_gradio_app(app, build_ui(create_workout, list_workouts), path="/ui")
