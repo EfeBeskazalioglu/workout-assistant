@@ -5,11 +5,13 @@ import gradio as gr
 from sqlalchemy.orm import selectinload
 from fastapi import FastAPI,HTTPException
 from pydantic import BaseModel,ValidationError,Field
-from workout_parser import WorkoutParser
+from workout_parser import WorkoutParser, WorkoutRecord
 from database import SessionLocal, WorkoutDB, ExerciseDB
 from instructor.core import InstructorRetryException
 from config import settings
 from ui import build_ui
+from auth import BasicAuthMiddleware
+from rate_limit import RateLimiter, RateLimitError
 app = FastAPI()
 
 logging.basicConfig(
@@ -40,6 +42,9 @@ class WorkoutOut(BaseModel):
 parser = WorkoutParser(api_key=settings.llm_api_key.get_secret_value(),model=settings.llm_model,timeout=settings.timeout,base_url=settings.llm_base_url)
 logger.info("LLM model=%s base_url=%s timeout=%.2f",settings.llm_model,settings.llm_base_url,settings.timeout)
 
+# The demo shares the LLM quota with the private copy, so it gets a small part of it
+demo_limiter = RateLimiter(max_calls=30, window_seconds=3600)
+
 @contextmanager
 def llm_errors_as_http():
     try:
@@ -48,9 +53,17 @@ def llm_errors_as_http():
         raise HTTPException(status_code=422,detail="Be more specific about your workout!")
     except InstructorRetryException:
         raise HTTPException(status_code=503,headers={"Retry-After":"30"},detail="Try again some time later.")
+    except RateLimitError:
+        raise HTTPException(status_code=429,detail="The demo is busy, try again later.")
 
 class WorkoutSaveError(RuntimeError):
     """Saving or converting an already parsed workout failed: a bug on our side, not bad user input."""
+
+def preview_workout(text: str) -> WorkoutRecord:
+    """Parse text without saving it. In the demo, raises RateLimitError over the limit."""
+    if settings.demo_mode:
+        demo_limiter.check()
+    return parser.parse(text)
 
 def create_workout(text: str) -> WorkoutOut:
     """Parse text, save it and return the saved workout.
@@ -74,6 +87,12 @@ def create_workout(text: str) -> WorkoutOut:
     except ValidationError as e:
         raise WorkoutSaveError("saved workout does not match WorkoutOut") from e
 
+def submit_workout(text: str) -> WorkoutOut | WorkoutRecord:
+    """What the save button in the UI does: the demo only shows the result."""
+    if settings.demo_mode:
+        return preview_workout(text)
+    return create_workout(text)
+
 def list_workouts() -> list[WorkoutOut]:
     with SessionLocal() as session:
         workouts = session.query(WorkoutDB).options(selectinload(WorkoutDB.exercises)).all()
@@ -86,10 +105,12 @@ def health():
 @app.post("/parse")
 def parse_workout(request: ParseRequest):
     with llm_errors_as_http():
-        return parser.parse(request.text)
+        return preview_workout(request.text)
 
 @app.post("/workouts",response_model=WorkoutOut)
 def create_workout_endpoint(request: ParseRequest):
+    if settings.demo_mode:
+        raise HTTPException(status_code=403,detail="The demo does not save workouts. Use /parse instead.")
     with llm_errors_as_http():
         return create_workout(request.text)
 
@@ -97,4 +118,7 @@ def create_workout_endpoint(request: ParseRequest):
 def list_workouts_endpoint():
     return list_workouts()
 
-app = gr.mount_gradio_app(app, build_ui(create_workout, list_workouts), path="/ui")
+app = gr.mount_gradio_app(app, build_ui(submit_workout, list_workouts, demo_mode=settings.demo_mode), path="/ui")
+
+if not settings.demo_mode:
+    app.add_middleware(BasicAuthMiddleware, password=settings.app_password.get_secret_value())

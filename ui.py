@@ -2,13 +2,16 @@ import gradio as gr
 import pandas as pd
 from pydantic import ValidationError
 from instructor.core import InstructorRetryException
+from rate_limit import RateLimitError
 
 HISTORY_COLUMNS = ["tarih", "egzersiz", "set", "rep", "ağırlık", "birim", "rpe"]
 NO_EXERCISE_MSG = "Metinde egzersiz bulunamadı, örn. '3x8 60kg squat'"
 BUSY_MSG = "Servis şu an yoğun, birkaç saniye sonra tekrar dene"
+LIMIT_MSG = "Demo şu an yoğun, daha sonra tekrar dene"
+DEMO_NOTE = "Bu herkese açık bir demo: yazdığın metin gerçekten işlenir ama kaydedilmez. Tablodaki antrenmanlar örnektir."
 
 
-def build_ui(create_workout, list_workouts):
+def build_ui(submit_workout, list_workouts, demo_mode=False):
     """Gradio UI. Calls the same functions as the API endpoints (no HTTP)."""
 
     def history():
@@ -25,17 +28,21 @@ def build_ui(create_workout, list_workouts):
         if not text or not text.strip():
             raise gr.Error(NO_EXERCISE_MSG)
         try:
-            workout = create_workout(text)
+            workout = submit_workout(text)
         except ValidationError:
             raise gr.Error(NO_EXERCISE_MSG)
         except InstructorRetryException:
             raise gr.Error(BUSY_MSG)
+        except RateLimitError:
+            raise gr.Error(LIMIT_MSG)
         return workout.model_dump(mode="json"), history()
 
     with gr.Blocks(title="Workout Assistant") as demo:
+        if demo_mode:
+            gr.Markdown(DEMO_NOTE)
         text = gr.Textbox(label="Antrenman", placeholder="3x8 60kg squat, 3x10 bench 50kg", lines=3)
-        save_btn = gr.Button("Kaydet", variant="primary")
-        saved = gr.JSON(label="Kaydedilen")
+        save_btn = gr.Button("Dene" if demo_mode else "Kaydet", variant="primary")
+        saved = gr.JSON(label="Sonuç" if demo_mode else "Kaydedilen")
         table = gr.Dataframe(headers=HISTORY_COLUMNS, label="Geçmiş", interactive=False)
 
         save_btn.click(save, inputs=text, outputs=[saved, table])

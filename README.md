@@ -26,7 +26,7 @@ POST text → FastAPI → LLM (via Instructor, JSON schema mode) → Pydantic va
 |---|---|---|
 | `GET` | `/health` | Liveness check |
 | `POST` | `/parse` | Parse a log into a structured record, without saving it |
-| `POST` | `/workouts` | Parse a log and save it |
+| `POST` | `/workouts` | Parse a log and save it (`403` in demo mode) |
 | `GET` | `/workouts` | List all saved workouts with their exercises |
 
 Request body for both `POST` endpoints:
@@ -41,6 +41,13 @@ Request body for both `POST` endpoints:
 |---|---|---|
 | `422` | The input has no recognisable exercise (e.g. *"chest day felt strong"*) | The client can fix it by sending a more specific log |
 | `503` + `Retry-After` | The LLM provider timed out or hit its rate limit | The problem is on the server side and temporary; the same request may succeed later |
+
+## Private and demo mode
+
+The same code runs in two ways:
+
+- **Private (default):** everything except `/health` asks for a username (`efe`) and `APP_PASSWORD` (HTTP Basic). The server refuses to start without a password.
+- **Demo (`DEMO_MODE=true`):** no password. Text is parsed by the real LLM but never saved, and all visitors share 30 LLM calls per hour (`429` after that). Use a separate database, filled with sample workouts by `python seed_demo.py`.
 
 ## Evaluation
 
@@ -99,6 +106,7 @@ The rule this project follows: fix failures in the schema and the code, not by a
    LLM_BASE_URL=https://api.groq.com/openai/v1
    LLM_MODEL=openai/gpt-oss-20b
    DATABASE_URL=sqlite:///workouts.db
+   APP_PASSWORD=a-long-random-password
    ```
 
    Optional: `TIMEOUT` (seconds per LLM call, default 15). For Postgres, use a URL of the form `postgresql+psycopg://user:password@host/db?sslmode=require`.
