@@ -7,7 +7,7 @@ from fastapi import FastAPI,HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel,ValidationError,Field
 from workout_parser import WorkoutParser, WorkoutRecord
-from database import SessionLocal, WorkoutDB, ExerciseDB
+from database import SessionLocal, WorkoutDB, ExerciseDB, ProgramDB
 from instructor.core import InstructorRetryException
 from config import settings
 from ui import build_ui
@@ -17,6 +17,8 @@ from exercises import UnknownExerciseError, resolve_names
 from openai import OpenAI
 from coach import Coach
 from progress import SetEntry
+from program import Program
+from store import DemoStore
 app = FastAPI()
 
 logging.basicConfig(
@@ -123,12 +125,30 @@ def load_entries() -> list[SetEntry]:
         for e in w.exercises
     ]
 
-def save_from_chat(record: WorkoutRecord) -> bool:
-    """Returns whether the workout was saved: the demo never saves."""
-    if settings.demo_mode:
-        return False
-    save_record(record)
-    return True
+class DbStore:
+    """The coach's store in the private app."""
+
+    def load_entries(self) -> list[SetEntry]:
+        return load_entries()
+
+    def save_entries(self, entries: list[SetEntry]) -> bool:
+        with SessionLocal() as session:
+            workout = WorkoutDB(workout_date=entries[0].workout_date)
+            workout.exercises = [ExerciseDB(**e.model_dump(exclude={"workout_date"})) for e in entries]
+            session.add(workout)
+            session.commit()
+        return True
+
+    def load_program(self) -> Program | None:
+        with SessionLocal() as session:
+            row = session.query(ProgramDB).order_by(ProgramDB.id.desc()).first()
+            return Program(days=row.days) if row else None
+
+    def save_program(self, program: Program) -> bool:
+        with SessionLocal() as session:
+            session.add(ProgramDB(created_on=date.today(), days=program.model_dump()["days"]))
+            session.commit()
+        return True
 
 def check_demo_limit():
     if settings.demo_mode:
@@ -138,10 +158,13 @@ coach = Coach(
     client=OpenAI(api_key=settings.llm_api_key.get_secret_value(),base_url=settings.llm_base_url,timeout=settings.timeout,max_retries=1),
     model=settings.coach_model or settings.llm_model,
     parse=preview_workout,
-    save=save_from_chat,
-    load_entries=load_entries,
     before_call=check_demo_limit,
 )
+
+def coach_reply(message: str, history: list[dict], session: dict) -> str:
+    """session: belongs to one browser session; the demo keeps the visitor's data only there."""
+    store = DemoStore(session, load_entries) if settings.demo_mode else DbStore()
+    return coach.reply(message, history, store)
 
 @app.get("/", include_in_schema=False)
 def root():
@@ -167,7 +190,7 @@ def create_workout_endpoint(request: ParseRequest):
 def list_workouts_endpoint():
     return list_workouts()
 
-app = gr.mount_gradio_app(app, build_ui(submit_workout, list_workouts, coach.reply, demo_mode=settings.demo_mode), path="/ui")
+app = gr.mount_gradio_app(app, build_ui(submit_workout, list_workouts, coach_reply, demo_mode=settings.demo_mode), path="/ui")
 
 if not settings.demo_mode:
     app.add_middleware(BasicAuthMiddleware, password=settings.app_password.get_secret_value())

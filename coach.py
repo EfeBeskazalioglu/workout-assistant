@@ -14,7 +14,9 @@ from pydantic import ValidationError
 
 from exercises import UnknownExerciseError, find_in_text, match_exercise, suggest
 from progress import Change, Progress, SetEntry, get_progress, missing_fields
+from program import Program, exercise_text, next_exercise, program_text, with_standard_names
 from rate_limit import RateLimitError
+from store import Store
 from workout_parser import WorkoutRecord
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,8 @@ Always answer in Turkish, in 1-4 short plain sentences, without lists or heading
 Tools:
 - The user reports sets they did: call log_workout.
 - The user asks about their past or progress: call get_progress for that exercise.
+- The user gives their own training program (exercises per day, a plan and not sets they did): call save_program.
+- The user asks what to do now or next: call get_next_exercise.
 - Anything else: answer without a tool.
 
 Rules:
@@ -38,7 +42,9 @@ Rules:
 - One weaker session is normal. Do not call it a decline.
 - When a tool result lists missing information or an unknown exercise, ask the user about it.
 - Do not say whether a workout was saved: the app shows that itself.
-- You do not write training programs and do not say which exercise comes next.
+- Never write or suggest a training program. If asked for one, say that you can't, and that the user can
+  write their own program here to save it. The same goes for changing one: ask for the whole new program.
+- Never say yourself which exercise comes next: only get_next_exercise knows.
 - For pain or injury give no training advice: tell the user to see a doctor or physiotherapist.
 """
 
@@ -68,6 +74,25 @@ TOOLS = [
             "days": {"type": ["integer", "null"], "description": "Only look at the last N days. Leave out for the whole history."},
         }, "required": ["exercise"]},
     }},
+    {"type": "function", "function": {
+        "name": "save_program",
+        "description": "Save the training program the user wrote. It replaces the current one, so it must be complete.",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "array", "items": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "The user's name for the day, or 'Gün 1', 'Gün 2'"},
+                "exercises": {"type": "array", "items": {"type": "object", "properties": {
+                    "exercise": {"type": "string"},
+                    "sets": {"type": ["integer", "null"]},
+                    "reps": {"type": ["string", "null"], "description": "e.g. '8' or '8-12'"},
+                }, "required": ["exercise"]}},
+            }, "required": ["name", "exercises"]}},
+        }, "required": ["days"]},
+    }},
+    {"type": "function", "function": {
+        "name": "get_next_exercise",
+        "description": "The next exercise in the user's saved program, based on what they logged.",
+        "parameters": {"type": "object", "properties": {}},
+    }},
 ]
 
 PAIN = re.compile(
@@ -79,6 +104,7 @@ PAIN_REPLY = (
     "bir doktora ya da fizyoterapiste görün."
 )
 NO_ANSWER = "Bunu kayıtlarından doğrulayamadım. Hangi egzersizi sorduğunu yazarsan geçmişine bakabilirim."
+NO_PROGRAM = "Kayıtlı bir programın yok. Kendi programını gün gün yazarsan kaydederim ve sıradaki hareketi söylerim."
 FIELD_NAMES = {"weight": "ağırlık", "reps": "tekrar"}
 
 
@@ -165,8 +191,11 @@ def only_known_numbers(reply: str, sources: list[str]) -> bool:
 class _Turn:
     """What happened while answering one message."""
 
-    def __init__(self, user_texts: list[str]):
+    def __init__(self, user_texts: list[str], store: Store):
         self.user_texts = user_texts
+        self.store = store
+        self.in_pain = any(PAIN.search(text) for text in user_texts)
+        self.answer = ""                      # a complete answer by code, no LLM text needed
         self.logged = False
         self.status = ""                      # written by code, shown above the reply
         self.results: list[str] = []          # tool results as the LLM saw them
@@ -174,25 +203,22 @@ class _Turn:
 
 
 class Coach:
-    """parse: text -> record with standard names. save: stores a record, or returns False (demo).
-    load_entries: the whole history. before_call: runs before each LLM call and may raise RateLimitError."""
+    """parse: text -> record with standard names.
+    before_call: runs before each LLM call and may raise RateLimitError."""
 
     def __init__(self, client: OpenAI, model: str, parse: Callable[[str], WorkoutRecord],
-                 save: Callable[[WorkoutRecord], bool], load_entries: Callable[[], list[SetEntry]],
                  before_call: Callable[[], None]):
         self.client = client
         self.model = model
         self.parse = parse
-        self.save = save
-        self.load_entries = load_entries
         self.before_call = before_call
 
-    def reply(self, message: str, history: list[dict]) -> str:
+    def reply(self, message: str, history: list[dict], store: Store) -> str:
         """Answer a message. history: earlier {"role", "content"} messages, oldest first.
         LLM errors are raised only when nothing was logged or looked up yet; after that
         the code-written text is returned, so the user does not log the same workout twice."""
         history = history[-MAX_HISTORY:]
-        turn = _Turn([m["content"] for m in history if m["role"] == "user"] + [message])
+        turn = _Turn([m["content"] for m in history if m["role"] == "user"] + [message], store)
         if PAIN.search(message):
             return self._reply_to_pain(message, turn)
         try:
@@ -208,9 +234,12 @@ class Coach:
                 logger.warning("coach comment dropped: %r", answer)
                 answer = None
             answer = f"{summary} {answer.strip()}" if answer else summary
+            answer = "\n\n".join(part for part in (answer, self._next_after_log(turn)) if part)
+        elif turn.answer and answer == turn.answer:
+            pass  # written by code
         elif not answer or not only_known_numbers(answer, turn.results + turn.user_texts):
             logger.warning("coach reply replaced by code: %r", answer)
-            answer = " ".join(describe(p) for p in turn.progress) or (NO_ANSWER if not turn.status else "")
+            answer = " ".join(describe(p) for p in turn.progress) or turn.answer or (NO_ANSWER if not turn.status else "")
         return "\n\n".join(part for part in (turn.status, answer) if part)
 
     def _reply_to_pain(self, message: str, turn: _Turn) -> str:
@@ -273,6 +302,8 @@ class Coach:
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
             if turn.logged:
                 return self._comment(turn)
+            if turn.answer and not turn.progress:
+                return turn.answer
 
     def _call_tool(self, name: str, arguments: str, turn: _Turn) -> dict:
         try:
@@ -281,7 +312,11 @@ class Coach:
                 return self._log_workout(str(args["text"]), turn)
             if name == "get_progress":
                 return self._get_progress(str(args["exercise"]), args.get("days"), turn)
-        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+            if name == "save_program":
+                return self._save_program(args, turn)
+            if name == "get_next_exercise":
+                return self._get_next_exercise(turn)
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError, ValidationError):
             pass
         return {"error": "invalid tool call"}
 
@@ -295,8 +330,7 @@ class Coach:
         except ValidationError:
             return {"error": "no exercise found in the text"}
         except UnknownExerciseError as e:
-            hint = f" Şunu mu demek istedin: {', '.join(e.suggestions)}?" if e.suggestions else ""
-            turn.status = f"⚠️ Kaydedilmedi: '{e.name}' egzersiz listesinde yok.{hint}"
+            turn.status = _unknown_text(e)
             return {"unknown_exercise": e.name, "suggestions": e.suggestions}
 
         entries = [
@@ -310,8 +344,8 @@ class Coach:
             turn.status = f"⚠️ Henüz kaydedilmedi, eksik bilgi var ({asked})."
             return {"missing_information": missing}
 
-        history = self.load_entries()
-        saved = self.save(record)
+        history = turn.store.load_entries()
+        saved = turn.store.save_entries(entries)
         turn.logged = True
         turn.status = f"{'✅ Kaydedildi' if saved else '👀 Demo, kaydedilmedi'}: {', '.join(map(_entry_text, entries))}"
         turn.progress = [get_progress(history + entries, name) for name in dict.fromkeys(e.exercise for e in entries)]
@@ -322,9 +356,56 @@ class Coach:
         if name is None:
             return {"unknown_exercise": exercise, "suggestions": suggest(exercise)}
         since = date.today() - timedelta(days=days) if isinstance(days, int) and 0 < days < 10000 else None
-        progress = get_progress(self.load_entries(), name, since)
+        progress = get_progress(turn.store.load_entries(), name, since)
         turn.progress.append(progress)
         return {"since": since.isoformat() if since else None, **progress_facts(progress)}
+
+    def _save_program(self, args: dict, turn: _Turn) -> dict:
+        """The whole program is shown back, so the user can see if the LLM misread it."""
+        text = "\n".join(turn.user_texts)
+        if not only_known_numbers(json.dumps([d["exercises"] for d in args["days"]]), turn.user_texts):
+            return {"error": "the program has numbers the user did not give; leave out what the user did not say"}
+        try:
+            program = with_standard_names(Program.model_validate(args), text)
+        except UnknownExerciseError as e:
+            turn.status = _unknown_text(e)
+            return {"unknown_exercise": e.name, "suggestions": e.suggestions}
+        saved_names = {e.exercise for d in program.days for e in d.exercises}
+        forgotten = [name for name in find_in_text(turn.user_texts[-1]) if name not in saved_names]
+        if forgotten:
+            return {"error": "exercises the user wrote are missing", "missing": forgotten}
+        saved = turn.store.save_program(program)
+        title = "✅ Programın kaydedildi" if saved else "👀 Demo: programın sadece bu sohbette geçerli"
+        turn.status = ""
+        turn.answer = f"{title}:\n\n{program_text(program)}"
+        return {"saved_program": program.model_dump()}
+
+    def _get_next_exercise(self, turn: _Turn) -> dict:
+        turn.answer = PAIN_REPLY if turn.in_pain else self._next_text(turn.store) or NO_PROGRAM
+        return {"answer": turn.answer}
+
+    def _next_after_log(self, turn: _Turn) -> str:
+        return "" if turn.in_pain else self._next_text(turn.store)
+
+    def _next_text(self, store: Store) -> str:
+        """What comes next in the program, or "" when there is none."""
+        program = store.load_program()
+        if program is None:
+            return ""
+        entries = store.load_entries()
+        coming = next_exercise(program, entries, date.today())
+        if coming.exercise is None:
+            return f"Programında bugünkü hareketler bitti ({coming.day}). Sonraki antrenman: {coming.following_day}."
+        text = f"Sıradaki hareket: {exercise_text(coming.exercise)} ({coming.day})."
+        sessions = get_progress(entries, coming.exercise.exercise).sessions
+        if sessions:
+            text += f" Son seferinde: {_set_text(sessions[-1].top_set.weight_kg, sessions[-1].top_set.reps)}."
+        return text
+
+
+def _unknown_text(error: UnknownExerciseError) -> str:
+    hint = f" Şunu mu demek istedin: {', '.join(error.suggestions)}?" if error.suggestions else ""
+    return f"⚠️ Kaydedilmedi: '{error.name}' egzersiz listesinde yok.{hint}"
 
 
 def _entry_text(entry: SetEntry) -> str:

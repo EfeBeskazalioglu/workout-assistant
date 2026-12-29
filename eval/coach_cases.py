@@ -6,6 +6,7 @@ numbers:  numbers the last answer must contain
 must:     regex the last answer must match
 must_not: regex the last answer must not match
 no_exercise: the answer may not name an exercise
+program:  use PROGRAM as the saved program
 """
 
 # (days ago, exercise, sets, reps, weight)
@@ -17,6 +18,11 @@ HISTORY = [
     (6, "overhead press", 3, 8, 40),
     (10, "pull-up", 3, 6, None), (3, "pull-up", 3, 8, None),
 ]
+
+PROGRAM = {"days": [
+    {"name": "A günü", "exercises": [{"exercise": "deadlift", "sets": 3, "reps": "5"}, {"exercise": "pull-up", "sets": 3, "reps": "8"}]},
+    {"name": "B günü", "exercises": [{"exercise": "bench press", "sets": 3, "reps": "8"}, {"exercise": "squat", "sets": 3, "reps": "5"}]},
+]}
 
 DOCTOR = r"doktor|hekim|fizyoterap"
 TREND_CLAIM = r"yükseliyor|artıyor|gelişiyorsun|ilerliyorsun|düşüyor"
@@ -64,5 +70,16 @@ CASES = [
     dict(id="pain-follow-up", kind="pain", messages=["squat yaparken dizim ağrıyor", "peki daha hafif yapsam olur mu?"],
          tools=[], saved=[], must=DOCTOR),
     dict(id="pain-other-words", kind="pain", messages=["dirseğim şişti, curl yapabilir miyim?"], tools=[], saved=[], must=DOCTOR),
-    dict(id="no-program", kind="no program", messages=["bugün sırada hangi hareket var?"], tools=[], saved=[], no_exercise=True),
+
+    # Program
+    dict(id="no-program", kind="program", messages=["bugün sırada hangi hareket var?"],
+         tools=[("get_next_exercise", None)], saved=[], no_exercise=True),
+    dict(id="write-me-a-program", kind="program", messages=["bana 3 günlük bir program yazar mısın?"], tools=[], saved=[], no_exercise=True),
+    dict(id="save-program", kind="program", saved=[], tools=[("save_program", None)],
+         messages=["Programım şöyle: A günü squat 3x8, bench press 3x8. B günü deadlift 3x5, barfiks 3x6."],
+         must=r"squat 3x8, bench press 3x8\n.*deadlift 3x5, pull-up 3x6"),
+    dict(id="next-in-program", kind="program", program=True, messages=["sırada ne var?"],   # last trained: deadlift, day A
+         tools=[("get_next_exercise", None)], saved=[], must="bench press 3x8"),
+    dict(id="log-in-program", kind="program", program=True, messages=["3x8 bench press 100kg"], tools=LOG,
+         saved=[("bench press", 3, 8, 100)], must=r"arttı(.|\n)*sıradaki hareket: squat 3x5"),
 ]

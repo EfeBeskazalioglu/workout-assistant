@@ -10,9 +10,10 @@ HISTORY_COLUMNS = ["tarih", "egzersiz", "set", "rep", "ağırlık", "birim", "rp
 NO_EXERCISE_MSG = "Metinde egzersiz bulunamadı, örn. '3x8 60kg squat'"
 BUSY_MSG = "Servis şu an yoğun ya da günlük ücretsiz kota doldu, daha sonra tekrar dene"
 LIMIT_MSG = "Demo şu an yoğun, daha sonra tekrar dene"
-MAX_MESSAGE_LENGTH = 500
+MAX_MESSAGE_LENGTH = 1000  # room for a whole program
 WELCOME = "Yaptığın antrenmanı yaz, geçmişinle karşılaştırayım. Gelişimini de sorabilirsin."
-EXAMPLES = ["3x8 bench press 55kg", "Squat'ım son bir ayda arttı mı?", "3x8 overhead press 32.5kg", "Bugün 4x15 mekik çektim"]
+EXAMPLES = ["3x8 bench press 55kg", "Squat'ım son bir ayda arttı mı?", "3x8 overhead press 32.5kg", "Bugün 4x15 mekik çektim",
+            "Programım: A günü squat 3x8, bench press 3x8. B günü deadlift 3x5, barfiks 3x6.", "Sırada ne var?"]
 DEMO_NOTE = "Bu herkese açık bir demo: yazdığın metin gerçekten işlenir ama kaydedilmez. Tablodaki antrenmanlar örnektir."
 
 
@@ -49,24 +50,25 @@ def build_ui(submit_workout, list_workouts, coach_reply, demo_mode=False):
             raise gr.Error(LIMIT_MSG)
         return workout.model_dump(mode="json"), history()
 
-    def chat(message, messages):
+    def chat(message, messages, session):
         """messages is the visitor's own chat, kept in their browser session only."""
         if not message or not message.strip():
-            return "", messages, messages, gr.skip()
+            return "", messages, messages, session, gr.skip()
         try:
-            answer = coach_reply(message, messages)
+            answer = coach_reply(message, messages, session)
         except (InstructorRetryException, OpenAIError):
             raise gr.Error(BUSY_MSG)
         except RateLimitError:
             raise gr.Error(LIMIT_MSG)
         messages = messages + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
-        return "", messages, messages, history()
+        return "", messages, messages, session, history()
 
     with gr.Blocks(title="Workout Assistant") as demo:
         if demo_mode:
             gr.Markdown(DEMO_NOTE)
         with gr.Tab("Koç"):
             messages = gr.State([])
+            session = gr.State({})
             chatbot = gr.Chatbot(label="Koç", placeholder=WELCOME, height=420, buttons=["copy"])
             message = gr.Textbox(label="Mesajın", placeholder=EXAMPLES[0], max_length=MAX_MESSAGE_LENGTH)
             send_btn = gr.Button("Gönder", variant="primary")
@@ -79,9 +81,9 @@ def build_ui(submit_workout, list_workouts, coach_reply, demo_mode=False):
 
         gr.on(
             [send_btn.click, message.submit], chat,
-            inputs=[message, messages], outputs=[message, messages, chatbot, table], concurrency_limit=1,
+            inputs=[message, messages, session], outputs=[message, messages, chatbot, session, table], concurrency_limit=1,
         )
-        chatbot.clear(lambda: [], outputs=messages)  # the coach forgets the chat too
+        chatbot.clear(lambda: ([], {}), outputs=[messages, session])  # the coach forgets the chat too
         save_btn.click(save, inputs=text, outputs=[saved, table])
         demo.load(history, outputs=table)
 

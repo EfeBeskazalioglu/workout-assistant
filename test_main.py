@@ -1,3 +1,4 @@
+from datetime import date
 from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
@@ -7,7 +8,9 @@ from sqlalchemy.pool import StaticPool
 import main
 from auth import USERNAME
 from database import Base
-from workout_parser import ExerciseLLM, WorkoutLLM
+from progress import SetEntry
+from program import Program
+from workout_parser import ExerciseLLM, Unit, WorkoutLLM
 from instructor.core import InstructorRetryException
 
 AUTH = (USERNAME, "test-password")  # set in conftest.py
@@ -120,3 +123,35 @@ def test_unknown_exercise_returns_422_and_is_not_saved(monkeypatch, memory_db):
     assert response.status_code == 422
     assert "zercher squat" in response.json()["detail"]
     assert client.get("/workouts").json() == []
+
+
+def test_db_store_keeps_workouts_and_the_newest_program(memory_db):
+    store = main.DbStore()
+    entries = [SetEntry(workout_date=date(2026, 12, 1), exercise="squat", sets=3, reps=8, weight=60, unit=Unit.KG)]
+    assert store.load_program() is None
+
+    assert store.save_entries(entries) is True
+    for name in ("old", "new"):
+        assert store.save_program(Program.model_validate({"days": [{"name": name, "exercises": [{"exercise": "squat", "reps": "8-12"}]}]}))
+
+    assert store.load_entries() == entries
+    assert store.load_program().days[0].name == "new"
+
+
+def test_demo_chat_stays_in_the_session(monkeypatch):
+    monkeypatch.setattr(main.settings, "demo_mode", True)
+    monkeypatch.setattr(main, "SessionLocal", MagicMock(side_effect=AssertionError("touched the database")))
+    monkeypatch.setattr(main, "load_entries", lambda: [])
+    seen = []
+    monkeypatch.setattr(main.coach, "reply", lambda message, history, store: seen.append(store) or "ok")
+    mine, other = {}, {}
+    main.coach_reply("hi", [], mine)
+    main.coach_reply("hi", [], other)
+
+    entry = SetEntry(workout_date=date(2026, 12, 1), exercise="squat", reps=8, weight=60)
+    program = Program.model_validate({"days": [{"name": "A", "exercises": [{"exercise": "squat"}]}]})
+    assert seen[0].save_entries([entry]) is False
+    assert seen[0].save_program(program) is False
+
+    assert (seen[0].load_entries(), seen[0].load_program()) == ([entry], program)
+    assert (seen[1].load_entries(), seen[1].load_program()) == ([], None)
