@@ -64,7 +64,8 @@ TOOLS = [
         "description": "Past sessions, trend and whether there is enough data, for one exercise.",
         "parameters": {"type": "object", "properties": {
             "exercise": {"type": "string"},
-            "days": {"type": "integer", "description": "Only look at the last N days. Leave out for the whole history."},
+            # null allowed: gpt-oss-120b sends it, and Groq rejects a call that does not fit the schema
+            "days": {"type": ["integer", "null"], "description": "Only look at the last N days. Leave out for the whole history."},
         }, "required": ["exercise"]},
     }},
 ]

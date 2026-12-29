@@ -8,7 +8,7 @@ from exercises import UnknownExerciseError
 
 HISTORY_COLUMNS = ["tarih", "egzersiz", "set", "rep", "ağırlık", "birim", "rpe"]
 NO_EXERCISE_MSG = "Metinde egzersiz bulunamadı, örn. '3x8 60kg squat'"
-BUSY_MSG = "Servis şu an yoğun, birkaç saniye sonra tekrar dene"
+BUSY_MSG = "Servis şu an yoğun ya da günlük ücretsiz kota doldu, daha sonra tekrar dene"
 LIMIT_MSG = "Demo şu an yoğun, daha sonra tekrar dene"
 MAX_MESSAGE_LENGTH = 500
 WELCOME = "Yaptığın antrenmanı yaz, geçmişinle karşılaştırayım. Gelişimini de sorabilirsin."
