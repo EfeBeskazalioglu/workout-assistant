@@ -6,9 +6,10 @@ from unittest.mock import MagicMock
 import pytest
 from openai import OpenAIError
 
-from coach import MAX_TOOL_CALLS, PAIN_REPLY, Coach, only_known_numbers
+from coach import MAX_TOOL_CALLS, NO_PROGRAM, PAIN_REPLY, Coach, only_known_numbers
 from exercises import UnknownExerciseError
 from progress import SetEntry
+from program import Program
 from rate_limit import RateLimitError
 from workout_parser import ExerciseLLM, WorkoutRecord
 
@@ -24,10 +25,23 @@ def calls(*tools):
     return [SimpleNamespace(id=str(i), function=SimpleNamespace(name=n, arguments=json.dumps(a))) for i, (n, a) in enumerate(tools)]
 
 
+class FakeStore:
+    def __init__(self, entries, saves, program):
+        self.entries, self.program = list(entries), program
+        self.save_entries = MagicMock(side_effect=lambda new: self.entries.extend(new) or saves)
+        self.save_program = MagicMock(return_value=saves)
+
+    def load_entries(self):
+        return list(self.entries)
+
+    def load_program(self):
+        return self.program
+
+
 @pytest.fixture
 def make_coach():
     """A coach whose LLM gives these answers: a string, a list of tool calls or an exception."""
-    def make(*answers, exercise=("bench press", 3, 8, 100), entries=HISTORY, saves=True, parse_error=None):
+    def make(*answers, exercise=("bench press", 3, 8, 100), entries=HISTORY, saves=True, parse_error=None, program=None):
         client = MagicMock()
         client.chat.completions.create.side_effect = [
             a if isinstance(a, Exception) else SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
@@ -36,8 +50,11 @@ def make_coach():
         ]
         name, sets, reps, weight = exercise
         record = WorkoutRecord(exercises=[ExerciseLLM(exercise_name=name, sets=sets, reps=reps, weight=weight, unit="kg" if weight else None)])
-        return Coach(client=client, model="test", parse=MagicMock(return_value=record, side_effect=parse_error),
-                     save=MagicMock(return_value=saves), load_entries=lambda: list(entries), before_call=MagicMock())
+        coach = Coach(client=client, model="test", parse=MagicMock(return_value=record, side_effect=parse_error), before_call=MagicMock())
+        coach.store = FakeStore(entries, saves, program)
+        coach.save = coach.store.save_entries
+        coach.reply = lambda message, history: Coach.reply(coach, message, history, coach.store)
+        return coach
     return make
 
 
@@ -227,3 +244,60 @@ def test_rpe_is_used_only_for_the_same_work(make_coach, weight, mentioned):
     coach.reply(f"3x8 bench {weight}kg rpe 7", [])
 
     assert ("felt easier" in str(coach.client.chat.completions.create.call_args.kwargs["messages"])) is mentioned
+
+
+PROGRAM_TEXT = "Programım: A günü bench 3x8, squat 3x5. B günü deadlift 3x5"
+DAYS = [{"name": "A", "exercises": [{"exercise": "bench", "sets": 3, "reps": "8"}, {"exercise": "squat", "sets": 3, "reps": "5"}]},
+        {"name": "B", "exercises": [{"exercise": "deadlift", "sets": 3, "reps": "5"}]}]
+PROGRAM = Program.model_validate({"days": [
+    {"name": "A", "exercises": [{"exercise": "bench press", "sets": 3, "reps": "8"}, {"exercise": "squat", "sets": 3, "reps": "5"}]},
+    {"name": "B", "exercises": [{"exercise": "deadlift", "sets": 3, "reps": "5"}]},
+]})
+NEXT = calls(("get_next_exercise", {}))
+
+
+def test_program_is_saved_and_shown_back_by_code(make_coach):
+    coach = make_coach(calls(("save_program", {"days": DAYS})))
+
+    reply = coach.reply(PROGRAM_TEXT, [])
+
+    coach.store.save_program.assert_called_once_with(PROGRAM)
+    assert reply == "✅ Programın kaydedildi:\n\n- A: bench press 3x8, squat 3x5\n- B: deadlift 3x5"
+    assert coach.client.chat.completions.create.call_count == 1  # no second LLM call
+
+
+@pytest.mark.parametrize("days", [
+    [{"name": "A", "exercises": [{"exercise": "bench", "sets": 5, "reps": "20"}]}],             # made-up numbers
+    [{"name": "A", "exercises": [{"exercise": "leg press", "sets": 3, "reps": "8"}]}],          # made-up exercise
+    DAYS[:1],                                                                                   # forgot day B
+    [], [{"name": "A", "exercises": []}],
+])
+def test_wrong_program_is_not_saved(make_coach, days):
+    coach = make_coach(calls(("save_program", {"days": days})), "Programını tekrar yazar mısın?")
+
+    coach.reply(PROGRAM_TEXT, [])
+
+    coach.store.save_program.assert_not_called()
+
+
+def test_next_exercise_is_answered_by_code(make_coach):
+    today = [SetEntry(workout_date=TODAY, exercise="bench press", reps=8, weight=100)]
+    coach = make_coach(NEXT, program=PROGRAM, entries=today)
+
+    assert coach.reply("sırada ne var?", []) == "Sıradaki hareket: squat 3x5 (A)."
+    assert coach.client.chat.completions.create.call_count == 1
+
+
+def test_no_program_means_no_suggestion(make_coach):
+    assert make_coach(NEXT).reply("sırada ne var?", []) == NO_PROGRAM
+
+
+def test_log_tells_the_next_exercise_only_with_a_program(make_coach):
+    assert make_coach(LOG, "Güzel!", program=PROGRAM).reply("3x8 bench 100kg", []).endswith("Sıradaki hareket: squat 3x5 (A).")
+    assert "Sıradaki" not in make_coach(LOG, "Güzel!").reply("3x8 bench 100kg", [])
+
+
+def test_next_exercise_after_pain_is_a_referral(make_coach):
+    history = [{"role": "user", "content": "dizim ağrıyor"}, {"role": "assistant", "content": PAIN_REPLY}]
+
+    assert make_coach(NEXT, program=PROGRAM).reply("sırada ne var?", history) == PAIN_REPLY

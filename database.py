@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine,ForeignKey
+from sqlalchemy import JSON,create_engine,ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column,sessionmaker,relationship
 from datetime import date
 from typing import Optional
@@ -30,3 +30,11 @@ class ExerciseDB(Base):
     unit: Mapped[str | None]
     rpe: Mapped[float | None]
     workout: Mapped["WorkoutDB"] = relationship(back_populates="exercises")
+
+class ProgramDB(Base):
+    """A training program. A new one is added as a new row and the newest is used, so nothing is lost."""
+    __tablename__ = "programs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_on: Mapped[date]
+    days: Mapped[list] = mapped_column(JSON)

@@ -24,12 +24,13 @@ POST text → FastAPI → LLM (via Instructor, JSON schema mode) → Pydantic va
 
 ## Coach
 
-The chat at `/ui` is an LLM with two tools, `log_workout` and `get_progress`, in a plain Python loop with at most 3 tool calls per message.
+The chat at `/ui` is an LLM with four tools (`log_workout`, `get_progress`, `save_program`, `get_next_exercise`) in a plain Python loop with at most 3 tool calls per message.
 
 - **Code does the maths.** Estimated 1RM (Epley), volume, comparison and trend are tested Python functions. After a log, code writes the numbers and the LLM only adds a short remark without digits.
 - **No made-up numbers.** An answer with a number that is not in the records or the user's messages is replaced by text from code. This checks that a number exists, not that it is used in the right place.
 - **Enough data first.** The second session is compared with the previous one. A trend needs 3 sessions over at least 14 days; until then the coach says what is missing.
 - **Asks instead of guessing.** A missing weight or rep count, or an unknown exercise, is asked about and not saved.
+- **Your program, not its own.** Write your training program in the chat and the coach saves it and tells you what comes next, based on what you logged. It never writes a program, and it rejects exercises or numbers you did not write.
 - **Pain or injury** gets a fixed reply that points to a doctor or physiotherapist, without the LLM.
 
 Example, with the demo's sample workouts:
@@ -39,7 +40,7 @@ Example, with the demo's sample workouts:
 >
 > *(Up from the previous session, estimated 1RM +4.8%. Overall trend: rising. You are making good progress!)*
 
-**Eval:** 20 example chats, checked by code for the right tool, what was saved, the right numbers, no trend claim on too little data, and a referral for pain. `openai/gpt-oss-120b` passes 20/20. This is a first measurement, put together from two partial runs because of the free quota; the details, and the bug it found, are in [eval/coach_results.md](eval/coach_results.md).
+**Eval:** 24 example chats, checked by code for the right tool, what was saved, the right numbers, no trend claim on too little data, and a referral for pain. `openai/gpt-oss-120b` passes 24/24. This is a first measurement, put together from partial runs because of the free quota; the details, and the bug it found, are in [eval/coach_results.md](eval/coach_results.md).
 
 ## API
 

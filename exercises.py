@@ -111,13 +111,19 @@ def find_in_text(text: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _word_in(word: str, text: str) -> bool:
+    """Small typos allowed ('swuat')."""
+    return any(SequenceMatcher(None, word, other).ratio() >= 0.75 for other in clean(text).split())
+
+
 def _comes_from(name: str, text: str) -> bool:
-    """Whether a word of the name is in the text, small typos allowed ('swuat')."""
-    return any(
-        SequenceMatcher(None, a, b).ratio() >= 0.75
-        for a in clean(name).split()
-        for b in clean(text).split()
-    )
+    """Whether at least one word of the name is in the text."""
+    return any(_word_in(word, text) for word in clean(name).split())
+
+
+def is_written(name: str, text: str) -> bool:
+    """Whether every word of the name is in the text."""
+    return all(_word_in(word, text) for word in clean(name).split())
 
 
 def resolve_names(names: list[str], text: str) -> list[str]:

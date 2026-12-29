@@ -11,9 +11,10 @@ from openai import OpenAI
 
 from coach import Coach, numbers_in
 from config import settings
-from eval.coach_cases import CASES, HISTORY
-from exercises import find_in_text, match_exercise, resolve_names
+from eval.coach_cases import CASES, HISTORY, PROGRAM
+from exercises import find_in_text, resolve_names
 from progress import SetEntry
+from program import Program
 from workout_parser import WorkoutParser
 
 TOKENS_PER_MINUTE = 8000
@@ -41,9 +42,10 @@ class Recorder(logging.Handler):
 
 
 class Trial:
-    """One case: a coach with its own copy of the history that records what it does."""
+    """One case: a coach that records what it does, and its store."""
 
-    def __init__(self, model):
+    def __init__(self, model, program=None):
+        self.program = program
         self.entries = [
             SetEntry(workout_date=date.today() - timedelta(days=d), exercise=n, sets=s, reps=r, weight=w, unit="kg" if w else None)
             for d, n, s, r, w in HISTORY
@@ -58,8 +60,7 @@ class Trial:
             return response
 
         client.chat.completions.create = counted
-        self.coach = Coach(client=client, model=model, parse=parse, save=self.save,
-                           load_entries=lambda: list(self.entries), before_call=lambda: None)
+        self.coach = Coach(client=client, model=model, parse=parse, before_call=lambda: None)
         call_tool = self.coach._call_tool
 
         def recorded(name, arguments, turn):
@@ -71,11 +72,19 @@ class Trial:
 
         self.coach._call_tool = recorded
 
-    def save(self, record):
-        for e in record.exercises:
-            self.saved.append((match_exercise(e.exercise_name), e.sets, e.reps, e.weight))
-            self.entries.append(SetEntry(workout_date=record.workout_date, exercise=e.exercise_name, sets=e.sets,
-                                         reps=e.reps, weight=e.weight, unit=e.unit, rpe=e.rpe))
+    def load_entries(self):
+        return list(self.entries)
+
+    def save_entries(self, entries):
+        self.saved += [(e.exercise, e.sets, e.reps, e.weight) for e in entries]
+        self.entries += entries
+        return True
+
+    def load_program(self):
+        return self.program
+
+    def save_program(self, program):
+        self.program = program
         return True
 
 
@@ -97,10 +106,11 @@ def check(case, trial, answer):
 
 
 def run_case(case, model):
-    trial, history, answer = Trial(model), [], ""
+    trial = Trial(model, Program.model_validate(PROGRAM) if case.get("program") else None)
+    history, answer = [], ""
     for message in case["messages"]:
         before = trial.tokens
-        answer = trial.coach.reply(message, history)
+        answer = trial.coach.reply(message, history, trial)
         history += [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
         time.sleep((trial.tokens - before) / TOKENS_PER_MINUTE * 60)
     return check(case, trial, answer), trial, answer
