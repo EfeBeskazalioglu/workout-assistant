@@ -2,6 +2,7 @@ import gradio as gr
 import pandas as pd
 from pydantic import ValidationError
 from instructor.core import InstructorRetryException
+from openai import OpenAIError
 from rate_limit import RateLimitError
 from exercises import UnknownExerciseError
 
@@ -9,6 +10,9 @@ HISTORY_COLUMNS = ["tarih", "egzersiz", "set", "rep", "ağırlık", "birim", "rp
 NO_EXERCISE_MSG = "Metinde egzersiz bulunamadı, örn. '3x8 60kg squat'"
 BUSY_MSG = "Servis şu an yoğun, birkaç saniye sonra tekrar dene"
 LIMIT_MSG = "Demo şu an yoğun, daha sonra tekrar dene"
+MAX_MESSAGE_LENGTH = 500
+WELCOME = "Yaptığın antrenmanı yaz, geçmişinle karşılaştırayım. Gelişimini de sorabilirsin."
+EXAMPLES = ["3x8 bench press 55kg", "Squat'ım son bir ayda arttı mı?", "3x8 overhead press 32.5kg", "Bugün 4x15 mekik çektim"]
 DEMO_NOTE = "Bu herkese açık bir demo: yazdığın metin gerçekten işlenir ama kaydedilmez. Tablodaki antrenmanlar örnektir."
 
 
@@ -17,7 +21,7 @@ def unknown_exercise_msg(error: UnknownExerciseError) -> str:
     return f"'{error.name}' egzersiz listesinde yok, kaydedilmedi.{hint}"
 
 
-def build_ui(submit_workout, list_workouts, demo_mode=False):
+def build_ui(submit_workout, list_workouts, coach_reply, demo_mode=False):
     """Gradio UI. Calls the same functions as the API endpoints (no HTTP)."""
 
     def history():
@@ -45,14 +49,39 @@ def build_ui(submit_workout, list_workouts, demo_mode=False):
             raise gr.Error(LIMIT_MSG)
         return workout.model_dump(mode="json"), history()
 
+    def chat(message, messages):
+        """messages is the visitor's own chat, kept in their browser session only."""
+        if not message or not message.strip():
+            return "", messages, messages, gr.skip()
+        try:
+            answer = coach_reply(message, messages)
+        except (InstructorRetryException, OpenAIError):
+            raise gr.Error(BUSY_MSG)
+        except RateLimitError:
+            raise gr.Error(LIMIT_MSG)
+        messages = messages + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
+        return "", messages, messages, history()
+
     with gr.Blocks(title="Workout Assistant") as demo:
         if demo_mode:
             gr.Markdown(DEMO_NOTE)
-        text = gr.Textbox(label="Antrenman", placeholder="3x8 60kg squat, 3x10 bench 50kg", lines=3)
-        save_btn = gr.Button("Dene" if demo_mode else "Kaydet", variant="primary")
-        saved = gr.JSON(label="Sonuç" if demo_mode else "Kaydedilen")
+        with gr.Tab("Koç"):
+            messages = gr.State([])
+            chatbot = gr.Chatbot(label="Koç", placeholder=WELCOME, height=420, buttons=["copy"])
+            message = gr.Textbox(label="Mesajın", placeholder=EXAMPLES[0], max_length=MAX_MESSAGE_LENGTH)
+            send_btn = gr.Button("Gönder", variant="primary")
+            gr.Examples(EXAMPLES, inputs=message, label="Örnekler")
+        with gr.Tab("Yapılandırılmış kayıt"):
+            text = gr.Textbox(label="Antrenman", placeholder="3x8 60kg squat, 3x10 bench 50kg", lines=3)
+            save_btn = gr.Button("Dene" if demo_mode else "Kaydet", variant="primary")
+            saved = gr.JSON(label="Sonuç" if demo_mode else "Kaydedilen")
         table = gr.Dataframe(headers=HISTORY_COLUMNS, label="Geçmiş", interactive=False)
 
+        gr.on(
+            [send_btn.click, message.submit], chat,
+            inputs=[message, messages], outputs=[message, messages, chatbot, table], concurrency_limit=1,
+        )
+        chatbot.clear(lambda: [], outputs=messages)  # the coach forgets the chat too
         save_btn.click(save, inputs=text, outputs=[saved, table])
         demo.load(history, outputs=table)
 

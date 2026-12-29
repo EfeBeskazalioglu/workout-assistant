@@ -5,7 +5,7 @@ An AI fitness assistant that turns plain-language workout logs into structured, 
 
 *"benched 135 lbs for 5 reps"* → `{exercise: "bench press", reps: 5, weight: 135, unit: "lb"}`
 
-**[Live demo](https://workout-assistant-q07p.onrender.com/ui/)**: type a workout and see the structured record. Nothing you enter is saved. It runs on a free plan that sleeps when idle, so the first load can take about a minute.
+**[Live demo](https://workout-assistant-q07p.onrender.com/ui/)**: chat with a coach that logs your workout and compares it with (sample) earlier sessions. Nothing you enter is saved. The interface is in Turkish. It runs on a free plan that sleeps when idle, so the first load can take about a minute.
 
 **Status:** LLM service, tests, CI, a first eval, Postgres with migrations, a web UI and a live demo are done. Next: strict structured outputs.
 
@@ -21,6 +21,16 @@ POST text → FastAPI → LLM (via Instructor, JSON schema mode) → Pydantic va
 - **Provider-agnostic:** works with any OpenAI-compatible endpoint, configured through three environment variables. It currently runs on [Groq](https://groq.com) with `openai/gpt-oss-20b` (under 1 s per call).
 - **Logging:** every LLM call is logged with its duration; failures are logged with the upstream error, which is never sent to the client.
 - **Database and migrations:** the database URL comes from the environment — SQLite locally, Postgres on [Neon](https://neon.com) in production. The schema is managed with [Alembic](https://alembic.sqlalchemy.org/) migrations, not `create_all`, so existing tables can change without losing data. Migrations run in batch mode, so the same files work on SQLite (which can't alter a column) and on Postgres.
+
+## Coach
+
+The chat at `/ui` is an LLM with two tools, `log_workout` and `get_progress`, in a plain Python loop with at most 3 tool calls per message.
+
+- **Code does the maths.** Estimated 1RM (Epley), volume, comparison and trend are tested Python functions. After a log, code writes the numbers and the LLM only adds a short remark without digits.
+- **No made-up numbers.** An answer with a number that is not in the records or the user's messages is replaced by text from code. This checks that a number exists, not that it is used in the right place.
+- **Enough data first.** The second session is compared with the previous one. A trend needs 3 sessions over at least 14 days; until then the coach says what is missing.
+- **Asks instead of guessing.** A missing weight or rep count, or an unknown exercise, is asked about and not saved.
+- **Pain or injury** gets a fixed reply that points to a doctor or physiotherapist, without the LLM.
 
 ## API
 

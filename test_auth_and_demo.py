@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,9 +10,9 @@ from sqlalchemy.orm import Session
 import main
 from auth import USERNAME
 from config import Settings
-from database import Base, WorkoutDB
+from database import Base, ExerciseDB, WorkoutDB
 from rate_limit import RateLimiter
-from seed_demo import SAMPLES, seed
+from seed_demo import OLD_SAMPLES, SAMPLES, seed
 from workout_parser import ExerciseLLM, WorkoutLLM
 
 AUTH = (USERNAME, "test-password")
@@ -99,10 +100,37 @@ def test_rate_limiter_allows_calls_again_after_window(monkeypatch):
     limiter.check()
 
 
-def test_seed_adds_samples_only_once():
+@pytest.fixture
+def session():
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        assert seed(session) is True
-        assert seed(session) is False
-        assert session.query(WorkoutDB).count() == len(SAMPLES)
+        yield session
+
+
+@pytest.mark.parametrize("before", [SAMPLES, OLD_SAMPLES])
+def test_seed_replaces_its_own_old_samples(session, monkeypatch, before):
+    monkeypatch.setattr("seed_demo.SAMPLES", before)
+    assert seed(session) is True
+    for workout in session.query(WorkoutDB):  # the demo ran for 40 days
+        workout.workout_date -= timedelta(days=40)
+    session.commit()
+    monkeypatch.setattr("seed_demo.SAMPLES", SAMPLES)
+
+    assert seed(session) is True
+
+    dates = [w.workout_date for w in session.query(WorkoutDB)]
+    assert len(dates) == len(SAMPLES)
+    assert max(dates) == date.today() - timedelta(days=min(SAMPLES))
+    assert session.query(ExerciseDB).count() == sum(map(len, SAMPLES.values()))
+
+
+def test_seed_leaves_other_workouts_alone(session):
+    seed(session)
+    workout = WorkoutDB(workout_date=date.today())
+    workout.exercises = [ExerciseDB(exercise="squat", reps=8), ExerciseDB(exercise="squat", reps=None)]
+    session.add(workout)
+    session.commit()
+
+    assert seed(session) is False
+    assert session.query(WorkoutDB).count() == len(SAMPLES) + 1

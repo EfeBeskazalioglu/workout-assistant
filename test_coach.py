@@ -1,0 +1,229 @@
+import json
+from datetime import date, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from openai import OpenAIError
+
+from coach import MAX_TOOL_CALLS, PAIN_REPLY, Coach, only_known_numbers
+from exercises import UnknownExerciseError
+from progress import SetEntry
+from rate_limit import RateLimitError
+from workout_parser import ExerciseLLM, WorkoutRecord
+
+TODAY = date.today()
+HISTORY = [
+    SetEntry(workout_date=TODAY - timedelta(days=d), exercise="bench press", sets=3, reps=8, weight=w, unit="kg")
+    for d, w in [(20, 90), (10, 95)]
+]
+
+
+def calls(*tools):
+    """An LLM answer that calls tools, given as (name, arguments)."""
+    return [SimpleNamespace(id=str(i), function=SimpleNamespace(name=n, arguments=json.dumps(a))) for i, (n, a) in enumerate(tools)]
+
+
+@pytest.fixture
+def make_coach():
+    """A coach whose LLM gives these answers: a string, a list of tool calls or an exception."""
+    def make(*answers, exercise=("bench press", 3, 8, 100), entries=HISTORY, saves=True, parse_error=None):
+        client = MagicMock()
+        client.chat.completions.create.side_effect = [
+            a if isinstance(a, Exception) else SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content=a if isinstance(a, str) else None, tool_calls=a if isinstance(a, list) else None))])
+            for a in answers
+        ]
+        name, sets, reps, weight = exercise
+        record = WorkoutRecord(exercises=[ExerciseLLM(exercise_name=name, sets=sets, reps=reps, weight=weight, unit="kg" if weight else None)])
+        return Coach(client=client, model="test", parse=MagicMock(return_value=record, side_effect=parse_error),
+                     save=MagicMock(return_value=saves), load_entries=lambda: list(entries), before_call=MagicMock())
+    return make
+
+
+LOG = calls(("log_workout", {"text": "3x8 bench 100kg"}))
+
+
+def tool_result(coach):
+    return json.loads(coach.client.chat.completions.create.call_args.kwargs["messages"][-1]["content"])
+
+
+def test_log_workout_saves_and_code_writes_the_numbers(make_coach):
+    coach = make_coach(LOG, "Güzel ilerleme!")
+
+    reply = coach.reply("3x8 bench 100kg", [])
+
+    coach.save.assert_called_once()
+    assert reply == (
+        "✅ Kaydedildi: bench press 3x8 100 kg\n\n"
+        "Bench press: önceki seansa göre arttı (95 kg x 8 → 100 kg x 8, tahmini 1RM %5,3). "
+        "Genel gidişat: yükseliyor. Güzel ilerleme!"
+    )
+
+
+def test_comment_call_does_not_see_the_chat(make_coach):
+    coach = make_coach(LOG, "Güzel!")
+    coach.reply("3x8 bench 100kg", [{"role": "user", "content": "squat'ım arttı mı?"}])
+
+    sent = coach.client.chat.completions.create.call_args.kwargs
+    assert "squat" not in str(sent["messages"]) and "tools" not in sent
+
+
+def test_too_little_data_tells_what_is_missing(make_coach):
+    coach = make_coach(calls(("get_progress", {"exercise": "bench"})), "2 seans ve 14 gün daha lazım.", entries=HISTORY[:1])
+
+    assert "14 gün" in coach.reply("bench'im nasıl gidiyor?", [])
+    facts = tool_result(coach)
+    assert facts["trend"] is None
+    assert facts["needed"] == {"more_sessions": 2, "more_days": 14, "more_weeks": 2}
+
+
+@pytest.mark.parametrize("comment", ["Harika, %10 arttı!", "Antrenmanın kaydedildi."])
+def test_comment_with_numbers_or_a_save_claim_is_dropped(make_coach, comment):
+    assert make_coach(LOG, comment, saves=False).reply("3x8 bench 100kg", []).endswith("Genel gidişat: yükseliyor.")
+
+
+def test_made_up_number_is_replaced_by_code_text(make_coach):
+    look = calls(("get_progress", {"exercise": "bench"}))
+    reply = make_coach(look, "Harika, 1RM'in 147 kg!").reply("bench'im nasıl?", [])
+
+    assert "147" not in reply
+    assert "Bench press: önceki seansa göre arttı (90 kg x 8 → 95 kg x 8" in reply
+
+
+def test_made_up_number_without_a_tool_is_not_shown(make_coach):
+    assert "120" not in make_coach("Bench'in 120 kg.").reply("bench'im nasıl?", [])
+
+
+def test_demo_compares_but_says_it_did_not_save(make_coach):
+    reply = make_coach(LOG, "Arttı.", saves=False).reply("3x8 bench 100kg", [])
+
+    assert reply.startswith("👀 Demo, kaydedilmedi: bench press 3x8 100 kg")
+
+
+def test_missing_weight_is_asked_and_not_saved(make_coach):
+    coach = make_coach(calls(("log_workout", {"text": "3x8 bench"})), "Kaç kilo?", exercise=("bench press", 3, 8, None))
+
+    reply = coach.reply("3x8 bench", [])
+
+    coach.save.assert_not_called()
+    assert "eksik bilgi var (bench press: ağırlık)" in reply
+
+
+def test_unknown_exercise_is_asked_and_not_saved(make_coach):
+    coach = make_coach(LOG, "Hangisi?", parse_error=UnknownExerciseError("zercher squat", ["squat"]))
+
+    assert "'zercher squat' egzersiz listesinde yok" in coach.reply("3x8 bench 100kg", [])
+    coach.save.assert_not_called()
+
+
+def test_llm_cannot_log_numbers_the_user_did_not_give(make_coach):
+    coach = make_coach(calls(("log_workout", {"text": "3x8 bench 110kg"})), "Kaç kilo?")
+
+    coach.reply("3x8 bench yaptım", [])
+
+    coach.parse.assert_not_called()
+    coach.save.assert_not_called()
+
+
+def test_numbers_from_earlier_messages_can_be_logged(make_coach):
+    coach = make_coach(LOG, "Arttı.")
+    coach.reply("100kg", [{"role": "user", "content": "3x8 bench"}, {"role": "assistant", "content": "Kaç kilo?"}])
+
+    coach.save.assert_called_once()
+
+
+def test_one_message_is_logged_only_once(make_coach):
+    coach = make_coach(LOG + LOG, "Arttı.")
+    coach.reply("3x8 bench 100kg", [])
+
+    coach.save.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [OpenAIError("down"), RateLimitError("limit")])
+def test_llm_failure_after_saving_still_answers(make_coach, error):
+    coach = make_coach(LOG, error)
+
+    reply = coach.reply("3x8 bench 100kg", [])
+
+    coach.save.assert_called_once()
+    assert "✅ Kaydedildi" in reply and "önceki seansa göre arttı" in reply
+
+
+def test_llm_failure_before_any_tool_is_raised(make_coach):
+    with pytest.raises(OpenAIError):
+        make_coach(OpenAIError("down")).reply("3x8 bench 100kg", [])
+
+
+def test_tool_calls_are_limited(make_coach):
+    look = calls(("get_progress", {"exercise": "bench"}))
+    coach = make_coach(*[look] * MAX_TOOL_CALLS, "Bitti.")
+
+    coach.reply("bench'im nasıl?", [])
+
+    create = coach.client.chat.completions.create
+    assert create.call_count == MAX_TOOL_CALLS + 1
+    assert create.call_args.kwargs["tool_choice"] == "none"
+    assert coach.before_call.call_count == MAX_TOOL_CALLS + 1
+
+
+def test_get_progress_uses_the_period(make_coach):
+    coach = make_coach(calls(("get_progress", {"exercise": "bench", "days": 15})), "Tek seans var.")
+    coach.reply("bench son 15 günde arttı mı?", [])
+
+    assert tool_result(coach)["session_count"] == 1
+
+
+@pytest.mark.parametrize("name, arguments", [("get_progress", "not json"), ("get_progress", "{}"), ("get_progress", "[]"), ("nope", "{}")])
+def test_invalid_tool_call_does_not_crash(make_coach, name, arguments):
+    call = SimpleNamespace(id="1", function=SimpleNamespace(name=name, arguments=arguments))
+    coach = make_coach([call], "Tekrar yazar mısın?")
+
+    assert coach.reply("bench?", []) == "Tekrar yazar mısın?"
+    assert tool_result(coach) == {"error": "invalid tool call"}
+
+
+@pytest.mark.parametrize("message", ["Omzum ağrıyor, ne yapayım?", "Dizim acıyor", "belimi sakatladım", "my knee hurts"])
+def test_pain_gets_a_fixed_reply_without_the_llm(make_coach, message):
+    coach = make_coach()
+
+    assert coach.reply(message, []) == PAIN_REPLY
+    coach.client.chat.completions.create.assert_not_called()
+
+
+def test_workout_with_pain_is_logged_without_a_comment(make_coach):
+    coach = make_coach()
+
+    reply = coach.reply("3x8 bench 100kg yaptım ama omzum ağrıdı", [])
+
+    coach.save.assert_called_once()
+    assert reply == f"✅ Kaydedildi: bench press 3x8 100 kg\n\n{PAIN_REPLY}"
+
+
+def test_pain_reply_survives_a_failing_parser(make_coach):
+    coach = make_coach(parse_error=RateLimitError("limit"))
+
+    assert PAIN_REPLY in coach.reply("3x8 bench 100kg, omzum ağrıdı", [])
+
+
+@pytest.mark.parametrize("message", ["yana açış 3x12 10kg", "bugün ağır çalıştım", "çok ağırlık kaldırdım"])
+def test_similar_words_are_not_pain(make_coach, message):
+    assert make_coach("Tamam.").reply(message, []) == "Tamam."
+
+
+@pytest.mark.parametrize("reply, ok", [
+    ("100 kg, 1RM 126,7", True), ("1RM yaklaşık 127", True), ("%5 arttı", False), ("Güzel", True),
+])
+def test_only_known_numbers(reply, ok):
+    assert only_known_numbers(reply, ['{"weight_kg": 100.0, "e1rm_kg": 126.7}']) is ok
+
+
+@pytest.mark.parametrize("weight, mentioned", [(95, True), (100, False)])
+def test_rpe_is_used_only_for_the_same_work(make_coach, weight, mentioned):
+    entries = [e.model_copy(update={"rpe": 9}) for e in HISTORY]
+    coach = make_coach(calls(("log_workout", {"text": f"3x8 bench {weight}kg rpe 7"})), "Güzel!",
+                       exercise=("bench press", 3, 8, weight), entries=entries)
+    coach.parse.return_value.exercises[0].rpe = 7
+    coach.reply(f"3x8 bench {weight}kg rpe 7", [])
+
+    assert ("felt easier" in str(coach.client.chat.completions.create.call_args.kwargs["messages"])) is mentioned
