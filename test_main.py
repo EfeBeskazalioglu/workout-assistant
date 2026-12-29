@@ -94,3 +94,29 @@ def test_create_workout_save_validation_error_returns_500(monkeypatch, memory_db
     response = server_errors_as_500.post("/workouts", json={"text":"3x8 squat 60kg"})
 
     assert response.status_code == 500
+
+
+def fake_parser(monkeypatch, name):
+    fake_llm = MagicMock()
+    fake_llm.chat.completions.create.return_value = WorkoutLLM(
+        exercises=[ExerciseLLM(exercise_name=name, sets=3, reps=8, weight=60, unit="kg")]
+    )
+    monkeypatch.setattr(main.parser, "client", fake_llm)
+
+
+def test_create_workout_saves_the_standard_name(monkeypatch, memory_db):
+    fake_parser(monkeypatch, "bench")
+
+    response = client.post("/workouts", json={"text": "3x8 bench 60kg"})
+
+    assert response.json()["exercises"][0]["exercise"] == "bench press"
+
+
+def test_unknown_exercise_returns_422_and_is_not_saved(monkeypatch, memory_db):
+    fake_parser(monkeypatch, "zercher squat")
+
+    response = client.post("/workouts", json={"text": "3x8 zercher squat 60kg"})
+
+    assert response.status_code == 422
+    assert "zercher squat" in response.json()["detail"]
+    assert client.get("/workouts").json() == []

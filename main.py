@@ -13,6 +13,7 @@ from config import settings
 from ui import build_ui
 from auth import BasicAuthMiddleware
 from rate_limit import RateLimiter, RateLimitError
+from exercises import UnknownExerciseError, resolve_names
 app = FastAPI()
 
 logging.basicConfig(
@@ -54,24 +55,37 @@ def llm_errors_as_http():
         raise HTTPException(status_code=422,detail="Be more specific about your workout!")
     except InstructorRetryException:
         raise HTTPException(status_code=503,headers={"Retry-After":"30"},detail="Try again some time later.")
+    except UnknownExerciseError as e:
+        hint = f" Did you mean: {', '.join(e.suggestions)}?" if e.suggestions else ""
+        raise HTTPException(status_code=422,detail=f"Unknown exercise: {e.name}.{hint}")
     except RateLimitError:
         raise HTTPException(status_code=429,detail="The demo is busy, try again later.")
 
 class WorkoutSaveError(RuntimeError):
     """Saving or converting an already parsed workout failed: a bug on our side, not bad user input."""
 
+def parse_record(text: str) -> WorkoutRecord:
+    """Parse text and give every exercise its standard name.
+    Raises UnknownExerciseError when an exercise is not on the list."""
+    record = parser.parse(text)
+    names = resolve_names([e.exercise_name for e in record.exercises], text)
+    for exercise, name in zip(record.exercises, names):
+        exercise.exercise_name = name
+    return record
+
 def preview_workout(text: str) -> WorkoutRecord:
     """Parse text without saving it. In the demo, raises RateLimitError over the limit."""
     if settings.demo_mode:
         demo_limiter.check()
-    return parser.parse(text)
+    return parse_record(text)
 
 def create_workout(text: str) -> WorkoutOut:
     """Parse text, save it and return the saved workout.
-    Raises ValidationError / InstructorRetryException from the parser as-is.
+    Raises ValidationError / InstructorRetryException from the parser
+    and UnknownExerciseError as-is.
     A ValidationError after parsing is raised as WorkoutSaveError, so callers
     can treat every ValidationError they see as "bad input"."""
-    record = parser.parse(text)
+    record = parse_record(text)
 
     try:
         workout = WorkoutDB(workout_date=record.workout_date)

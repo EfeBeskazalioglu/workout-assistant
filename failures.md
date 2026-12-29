@@ -11,7 +11,7 @@ Model: `nvidia/nemotron-3.5-lightning:free` (OpenRouter)
 
 | # | Bulgu | Durum |
 |---|---|---|
-| A1 | Türkçe egzersiz adı → uydurma / çevrilmiyor | **açık** |
+| A1 | Türkçe egzersiz adı → uydurma / çevrilmiyor | kapandı 29 Ara — sabit liste + takma adlar (`exercises.py`), listede olmayan ad kaydedilmez |
 | A2 | Birim alanı serbest metin | kapandı 16 Eyl |
 | A3 | Model kendi kendine kural uyduruyor | kapandı 16 Eyl |
 | A4 | Egzersiz adı normalize edilmiyor | kapandı 16 Eyl |
@@ -38,12 +38,12 @@ Model: `nvidia/nemotron-3.5-lightning:free` (OpenRouter)
 
 ## A. Veri doğruluğu
 
-### A1. Türkçe girdi → yanlış egzersiz — AÇIK
+### A1. Türkçe girdi → yanlış egzersiz — KAPANDI (29 Ara)
 - **Girdi:** "bugün 4x8 mekik çektim"
 - **Çıktılar:** 15 Eyl → `"leg press"` · 16 Eyl → `"leg curl"` · 17 Eyl → `"mekik"` (ham metin)
 - **Sorun:** mekik = sit-up. Davranış değişti (uydurma yerine ham metin) ama sorun kapanmadı — DB'de "mekik" ve "sit-up" iki ayrı egzersiz olur.
 - **Neden kapanmıyor:** Bilgi eksikliği, yapı sorunu değil. Şema, `Field(description=...)` ve Instructor yapıyı zorluyor, içeriği değil. Model "sit-up"ın standart ad olduğunu bilmiyor.
-- **Çözüm yönü (Faz 3):** bilinen egzersiz listesi + RAG, ya da çıktıyı o listeye eşleme.
+- **Çözüm (29 Ara):** çıktı sabit listeye eşleniyor (`exercises.py`). Modelin verdiği ad metinde geçmiyorsa metindeki ad kazanır ("mekik" → sit-up). Listede olmayan ad kaydedilmez, 422 döner. Kalan risk: model "zercher squat"ı kendisi "squat"a çevirirse fark edilmez.
 
 ### A2. Birim alanı serbest metin — KAPANDI
 - **Girdiler:** "135 lbs" → `"lbs"` · "120 pounds" → `"pounds"` · aynı çalıştırmada düşünce metninde `pounds`, JSON'da `lbs`

@@ -3,12 +3,18 @@ import pandas as pd
 from pydantic import ValidationError
 from instructor.core import InstructorRetryException
 from rate_limit import RateLimitError
+from exercises import UnknownExerciseError
 
 HISTORY_COLUMNS = ["tarih", "egzersiz", "set", "rep", "ağırlık", "birim", "rpe"]
 NO_EXERCISE_MSG = "Metinde egzersiz bulunamadı, örn. '3x8 60kg squat'"
 BUSY_MSG = "Servis şu an yoğun, birkaç saniye sonra tekrar dene"
 LIMIT_MSG = "Demo şu an yoğun, daha sonra tekrar dene"
 DEMO_NOTE = "Bu herkese açık bir demo: yazdığın metin gerçekten işlenir ama kaydedilmez. Tablodaki antrenmanlar örnektir."
+
+
+def unknown_exercise_msg(error: UnknownExerciseError) -> str:
+    hint = f" Şunu mu demek istedin: {', '.join(error.suggestions)}?" if error.suggestions else ""
+    return f"'{error.name}' egzersiz listesinde yok, kaydedilmedi.{hint}"
 
 
 def build_ui(submit_workout, list_workouts, demo_mode=False):
@@ -33,6 +39,8 @@ def build_ui(submit_workout, list_workouts, demo_mode=False):
             raise gr.Error(NO_EXERCISE_MSG)
         except InstructorRetryException:
             raise gr.Error(BUSY_MSG)
+        except UnknownExerciseError as e:
+            raise gr.Error(unknown_exercise_msg(e))
         except RateLimitError:
             raise gr.Error(LIMIT_MSG)
         return workout.model_dump(mode="json"), history()

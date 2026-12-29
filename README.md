@@ -41,7 +41,7 @@ Request body for both `POST` endpoints:
 
 | Code | When | Why this code |
 |---|---|---|
-| `422` | The input has no recognisable exercise (e.g. *"chest day felt strong"*) | The client can fix it by sending a more specific log |
+| `422` | The input has no recognisable exercise (e.g. *"chest day felt strong"*), or one that is not on the exercise list | The client can fix it by sending a more specific log |
 | `503` + `Retry-After` | The LLM provider timed out or hit its rate limit | The problem is on the server side and temporary; the same request may succeed later |
 
 ## Private and demo mode
@@ -85,7 +85,7 @@ The rule this project follows: fix failures in the schema and the code, not by a
 
 ## Known limitations
 
-- **Turkish exercise names** ("mekik" = sit-up) are not mapped to standard names (failure A1). Planned: retrieval over a known exercise list.
+- **Fixed exercise list:** names are matched to about 50 standard exercises, in English and Turkish ("mekik" = sit-up). An exercise that is not on the list is rejected with a suggestion instead of being saved under a new name.
 - **Fields are sometimes dropped** even when stated in the input (A5). Now measured: see field accuracy above.
 - **Schema rejections:** some inputs make the model produce output that doesn't fit the schema, and Groq returns `400 json_validate_failed` (B4). One eval input fails on every run. Cause: Groq's default best-effort structured outputs; Instructor doesn't request strict mode. Planned: strict mode (constrained decoding).
 - **`AxB` notation** is often read as sets × reps, so the weight is lost (A8). A prompt fix works but triggers B4; it waits for strict mode.
