@@ -136,7 +136,7 @@ def check_demo_limit():
 
 coach = Coach(
     client=OpenAI(api_key=settings.llm_api_key.get_secret_value(),base_url=settings.llm_base_url,timeout=settings.timeout,max_retries=1),
-    model=settings.llm_model,
+    model=settings.coach_model or settings.llm_model,
     parse=preview_workout,
     save=save_from_chat,
     load_entries=load_entries,

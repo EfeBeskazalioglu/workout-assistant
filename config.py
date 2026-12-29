@@ -4,12 +4,13 @@ from pydantic import Field, SecretStr, model_validator
 class Settings(BaseSettings):
     llm_api_key: SecretStr
     llm_model: str
+    coach_model: str | None = None  # the chat; LLM_MODEL when not set
     llm_base_url: str
     database_url: str
     timeout: float = Field(default=15)
     app_password: SecretStr | None = None
     demo_mode: bool = False
-    model_config = SettingsConfigDict(env_file=".env")
+    model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True)
 
     @model_validator(mode="after")
     def password_required_unless_demo(self):

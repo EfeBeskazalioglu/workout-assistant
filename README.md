@@ -32,6 +32,15 @@ The chat at `/ui` is an LLM with two tools, `log_workout` and `get_progress`, in
 - **Asks instead of guessing.** A missing weight or rep count, or an unknown exercise, is asked about and not saved.
 - **Pain or injury** gets a fixed reply that points to a doctor or physiotherapist, without the LLM.
 
+Example, with the demo's sample workouts:
+
+> **You:** 3x8 bench press 55kg
+> **Coach:** Bench press: önceki seansa göre arttı (52,5 kg x 8 → 55 kg x 8, tahmini 1RM %4,8). Genel gidişat: yükseliyor. İyi bir gelişme gösteriyorsun!
+>
+> *(Up from the previous session, estimated 1RM +4.8%. Overall trend: rising. You are making good progress!)*
+
+**Eval:** 20 example chats, checked by code for the right tool, what was saved, the right numbers, no trend claim on too little data, and a referral for pain. `openai/gpt-oss-120b` passes 20/20. This is a first measurement, put together from two partial runs because of the free quota; the details, and the bug it found, are in [eval/coach_results.md](eval/coach_results.md).
+
 ## API
 
 | Method | Path | Description |
@@ -99,7 +108,7 @@ The rule this project follows: fix failures in the schema and the code, not by a
 - **Fields are sometimes dropped** even when stated in the input (A5). Now measured: see field accuracy above.
 - **Schema rejections:** some inputs make the model produce output that doesn't fit the schema, and Groq returns `400 json_validate_failed` (B4). One eval input fails on every run. Cause: Groq's default best-effort structured outputs; Instructor doesn't request strict mode. Planned: strict mode (constrained decoding).
 - **`AxB` notation** is often read as sets × reps, so the weight is lost (A8). A prompt fix works but triggers B4; it waits for strict mode.
-- **Rate limit:** the free Groq tier allows about 11 requests per minute. Near the limit, requests slow down to 4–5 s while the SDK retries; past it, the API returns `503` (D4).
+- **Rate limit:** the free Groq tier allows 100 requests per day and about 11 per minute for each model. A chat message costs 2-3 requests, so on a busy day the demo can run out. Near the limit, requests slow down to 4–5 s while the SDK retries; past it, the API returns `503` (D4).
 
 ## Setup
 
@@ -123,7 +132,7 @@ The rule this project follows: fix failures in the schema and the code, not by a
    APP_PASSWORD=a-long-random-password
    ```
 
-   Optional: `TIMEOUT` (seconds per LLM call, default 15). For Postgres, use a URL of the form `postgresql+psycopg://user:password@host/db?sslmode=require`.
+   Optional: `COACH_MODEL` (model for the chat, `LLM_MODEL` when not set), `TIMEOUT` (seconds per LLM call, default 15). For Postgres, use a URL of the form `postgresql+psycopg://user:password@host/db?sslmode=require`.
 
 3. Create the tables:
 

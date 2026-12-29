@@ -30,6 +30,8 @@ Model: `nvidia/nemotron-3.5-lightning:free` (OpenRouter)
 | A9 | RPE ondalığı kesiliyor (9.5 → 10) | kapandı (31 Eki) — üç katmanda `float` + migration |
 | A10 | Metinde olmayan birim uyduruluyor (`kg`) | **açık** |
 | A11 | Kısaltma / typo egzersiz adı kanonikleşmiyor | **açık** — Faz 3 (A1 ile aynı yön) |
+| B5 | Koç: `days: null` gönderilince Groq tool çağrısını 400 ile reddediyor (`gpt-oss-120b`) | kapandı 29 Ara — şema `null` kabul ediyor |
+| D5 | Groq günlük istek sınırı (model başına 100) dolunca demo 503 veriyor | **açık** — koç ve parser ayrı modelde olursa yük bölünür (`COACH_MODEL`) |
 | B4 | Model şemadan sapınca `400 json_validate_failed` (best-effort structured output) | **açık** — kalıcı çözüm strict mod |
 | C2 | Metindeki zaman ifadesi ("dün") tarihe yansımıyor | kapanmaz (bilinçli kabul) |
 | C3 | Şema egzersiz başına tek set tutuyor | **açık** — deploy sonrası (31 Eki: Alembic hazır, şema yeniden tasarımı deploy zincirini bekletmez) |
