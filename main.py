@@ -14,6 +14,9 @@ from ui import build_ui
 from auth import BasicAuthMiddleware
 from rate_limit import RateLimiter, RateLimitError
 from exercises import UnknownExerciseError, resolve_names
+from openai import OpenAI
+from coach import Coach
+from progress import SetEntry
 app = FastAPI()
 
 logging.basicConfig(
@@ -75,18 +78,18 @@ def parse_record(text: str) -> WorkoutRecord:
 
 def preview_workout(text: str) -> WorkoutRecord:
     """Parse text without saving it. In the demo, raises RateLimitError over the limit."""
-    if settings.demo_mode:
-        demo_limiter.check()
+    check_demo_limit()
     return parse_record(text)
 
 def create_workout(text: str) -> WorkoutOut:
     """Parse text, save it and return the saved workout.
     Raises ValidationError / InstructorRetryException from the parser
-    and UnknownExerciseError as-is.
-    A ValidationError after parsing is raised as WorkoutSaveError, so callers
-    can treat every ValidationError they see as "bad input"."""
-    record = parse_record(text)
+    and UnknownExerciseError as-is."""
+    return save_record(parse_record(text))
 
+def save_record(record: WorkoutRecord) -> WorkoutOut:
+    """Save a parsed workout. A ValidationError here is raised as WorkoutSaveError,
+    so callers can treat every ValidationError they see as "bad input"."""
     try:
         workout = WorkoutDB(workout_date=record.workout_date)
 
@@ -113,6 +116,33 @@ def list_workouts() -> list[WorkoutOut]:
         workouts = session.query(WorkoutDB).options(selectinload(WorkoutDB.exercises)).all()
         return [WorkoutOut.model_validate(w) for w in workouts]
 
+def load_entries() -> list[SetEntry]:
+    return [
+        SetEntry(workout_date=w.workout_date, **e.model_dump())
+        for w in list_workouts()
+        for e in w.exercises
+    ]
+
+def save_from_chat(record: WorkoutRecord) -> bool:
+    """Returns whether the workout was saved: the demo never saves."""
+    if settings.demo_mode:
+        return False
+    save_record(record)
+    return True
+
+def check_demo_limit():
+    if settings.demo_mode:
+        demo_limiter.check()
+
+coach = Coach(
+    client=OpenAI(api_key=settings.llm_api_key.get_secret_value(),base_url=settings.llm_base_url,timeout=settings.timeout,max_retries=1),
+    model=settings.llm_model,
+    parse=preview_workout,
+    save=save_from_chat,
+    load_entries=load_entries,
+    before_call=check_demo_limit,
+)
+
 @app.get("/", include_in_schema=False)
 def root():
     return RedirectResponse("/ui/")
@@ -137,7 +167,7 @@ def create_workout_endpoint(request: ParseRequest):
 def list_workouts_endpoint():
     return list_workouts()
 
-app = gr.mount_gradio_app(app, build_ui(submit_workout, list_workouts, demo_mode=settings.demo_mode), path="/ui")
+app = gr.mount_gradio_app(app, build_ui(submit_workout, list_workouts, coach.reply, demo_mode=settings.demo_mode), path="/ui")
 
 if not settings.demo_mode:
     app.add_middleware(BasicAuthMiddleware, password=settings.app_password.get_secret_value())
