@@ -4,6 +4,7 @@ import logging
 import gradio as gr
 from sqlalchemy.orm import selectinload
 from fastapi import FastAPI,HTTPException
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel,ValidationError,Field
 from workout_parser import WorkoutParser, WorkoutRecord
 from database import SessionLocal, WorkoutDB, ExerciseDB
@@ -97,6 +98,10 @@ def list_workouts() -> list[WorkoutOut]:
     with SessionLocal() as session:
         workouts = session.query(WorkoutDB).options(selectinload(WorkoutDB.exercises)).all()
         return [WorkoutOut.model_validate(w) for w in workouts]
+
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse("/ui/")
 
 @app.get("/health")
 def health():

@@ -21,3 +21,32 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m pytest
+
+  docker:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t workout-assistant .
+      # Same limits as Render's free plan: 512 MB of memory and a port from $PORT
+      - name: Start the demo
+        run: |
+          docker run -d --name demo --network host --memory 512m --memory-swap 512m \
+            -e PORT=10000 -e DEMO_MODE=true \
+            -e LLM_API_KEY=dummy -e LLM_MODEL=dummy -e LLM_BASE_URL=http://localhost \
+            -e DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/postgres \
+            workout-assistant
+      - name: Check the UI and the sample workouts
+        run: |
+          curl -sS --retry 30 --retry-delay 2 --retry-all-errors --fail http://localhost:10000/health
+          curl -sS --fail -L -o /dev/null http://localhost:10000/
+          curl -sS --fail http://localhost:10000/workouts | grep deadlift
+          docker stats --no-stream demo
+      - if: always()
+        run: docker logs demo

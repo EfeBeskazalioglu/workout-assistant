@@ -4,7 +4,8 @@ from datetime import date
 from typing import Optional
 from config import settings
 
-engine = create_engine(settings.database_url)
+# Neon closes idle connections, so test each one before using it
+engine = create_engine(settings.database_url, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine)
 
 class Base(DeclarativeBase):
