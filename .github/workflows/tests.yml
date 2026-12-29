@@ -37,16 +37,25 @@ jobs:
       # Same limits as Render's free plan: 512 MB of memory and a port from $PORT
       - name: Start the demo
         run: |
-          docker run -d --name demo --network host --memory 512m --memory-swap 512m \
-            -e PORT=10000 -e DEMO_MODE=true \
-            -e LLM_API_KEY=dummy -e LLM_MODEL=dummy -e LLM_BASE_URL=http://localhost \
-            -e DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/postgres \
-            workout-assistant
+          start() {
+            docker run -d --name $1 --network host --memory 512m --memory-swap 512m \
+              -e PORT=$2 -e DEMO_MODE=true \
+              -e LLM_API_KEY=dummy -e LLM_MODEL=dummy -e LLM_BASE_URL=http://localhost \
+              -e DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/postgres \
+              workout-assistant
+          }
+          start demo 10000
+          curl -sS --retry 30 --retry-delay 2 --retry-all-errors --fail http://localhost:10000/health
+          # Two more copies at the same time, as Render can do: the samples must not be written twice
+          start copy1 10001 & start copy2 10002 & wait
       - name: Check the UI and the sample workouts
         run: |
-          curl -sS --retry 30 --retry-delay 2 --retry-all-errors --fail http://localhost:10000/health
+          for port in 10001 10002; do
+            curl -sS --retry 30 --retry-delay 2 --retry-all-errors --fail http://localhost:$port/health
+          done
           curl -sS --fail -L -o /dev/null http://localhost:10000/
-          curl -sS --fail http://localhost:10000/workouts | grep deadlift
+          curl -sS --fail http://localhost:10000/workouts | tee /dev/stderr | \
+            python3 -c "import json, sys; dates = [w['workout_date'] for w in json.load(sys.stdin)]; assert dates and len(dates) == len(set(dates)), dates"
           docker stats --no-stream demo
       - if: always()
-        run: docker logs demo
+        run: for name in demo copy1 copy2; do docker logs $name; done

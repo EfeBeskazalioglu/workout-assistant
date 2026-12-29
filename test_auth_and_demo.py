@@ -125,6 +125,17 @@ def test_seed_replaces_its_own_old_samples(session, monkeypatch, before):
     assert session.query(ExerciseDB).count() == sum(map(len, SAMPLES.values()))
 
 
+def test_seed_cleans_up_samples_written_twice(session, monkeypatch):
+    seed(session)
+    with monkeypatch.context() as patch:  # a second server that does not see the first one's rows
+        patch.setattr(session, "query", lambda model: MagicMock(all=lambda: []))
+        seed(session)
+    assert session.query(WorkoutDB).count() == 2 * len(SAMPLES)
+
+    assert seed(session) is True
+    assert session.query(WorkoutDB).count() == len(SAMPLES)
+
+
 def test_seed_leaves_other_workouts_alone(session):
     seed(session)
     workout = WorkoutDB(workout_date=date.today())

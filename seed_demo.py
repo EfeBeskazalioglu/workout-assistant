@@ -1,6 +1,8 @@
 """Fill the demo database with sample workouts: python seed_demo.py"""
 from datetime import date, timedelta
 
+from sqlalchemy import text
+
 from config import settings
 from database import ExerciseDB, SessionLocal, WorkoutDB
 
@@ -27,21 +29,24 @@ OLD_SAMPLES = {
 
 
 def _is_sample_data(workouts: list[WorkoutDB], samples: dict) -> bool:
-    """Whether the workouts are exactly these samples, on any start date."""
-    if len(workouts) != len(samples):
-        return False
+    """Whether the workouts are exactly these samples, on any start date. Repeated samples
+    count too: before the lock in seed(), two servers starting together wrote them twice."""
     newest, last = max(w.workout_date for w in workouts), min(samples)
     stored = {
-        (newest - w.workout_date).days + last: sorted(((e.exercise, e.sets, e.reps, e.weight, e.rpe) for e in w.exercises), key=str)
+        ((newest - w.workout_date).days + last,
+         tuple(sorted(((e.exercise, e.sets, e.reps, e.weight, e.rpe) for e in w.exercises), key=str)))
         for w in workouts
     }
-    return stored == {days: sorted(rows, key=str) for days, rows in samples.items()}
+    return stored == {(days, tuple(sorted(rows, key=str))) for days, rows in samples.items()}
 
 
 def seed(session) -> bool:
     """Write the samples with fresh dates, so the demo does not get old.
     Existing workouts are replaced only when they are our own samples; anything else
     is left alone. Returns whether the samples were written."""
+    if session.get_bind().dialect.name == "postgresql":
+        # Render can start two copies at once; the second waits here until the first commits
+        session.execute(text("SELECT pg_advisory_xact_lock(20261229)"))
     workouts = session.query(WorkoutDB).all()
     if workouts and not any(_is_sample_data(workouts, s) for s in (SAMPLES, OLD_SAMPLES)):
         return False
