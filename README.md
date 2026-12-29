@@ -49,6 +49,8 @@ The same code runs in two ways:
 - **Private (default):** everything except `/health` asks for a username (`efe`) and `APP_PASSWORD` (HTTP Basic). The server refuses to start without a password.
 - **Demo (`DEMO_MODE=true`):** no password. Text is parsed by the real LLM but never saved, and all visitors share 30 LLM calls per hour (`429` after that). Use a separate database, filled with sample workouts by `python seed_demo.py`.
 
+The `Dockerfile` runs the demo: it applies the migrations, adds the sample workouts to an empty database and serves on `$PORT`. It needs the `LLM_*` variables, `DATABASE_URL` and `DEMO_MODE=true`.
+
 ## Evaluation
 
 The eval set is 20 real workout logs from my own training, labelled by hand into 33 expected records using written [labelling rules](eval/labeling_rules.md). Each model record is matched to the label it shares the most fields with, so a misspelt exercise name doesn't hide correct numbers. Then three things are scored:
@@ -140,4 +142,4 @@ Settings are read once at startup, so restart the server after changing `.env`.
 
 ## Stack
 
-Python · FastAPI · Pydantic · pydantic-settings · Instructor · OpenAI SDK · SQLAlchemy · Alembic · PostgreSQL (Neon) · SQLite · pytest · GitHub Actions
+Python · FastAPI · Pydantic · pydantic-settings · Instructor · OpenAI SDK · SQLAlchemy · Alembic · PostgreSQL (Neon) · SQLite · pytest · Docker · GitHub Actions

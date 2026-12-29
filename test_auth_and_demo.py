@@ -57,6 +57,13 @@ def test_right_password_opens_ui():
     assert client.get("/ui/").status_code == 200
 
 
+def test_root_redirects_to_ui():
+    response = client.get("/", follow_redirects=False)
+
+    assert response.status_code == 307
+    assert response.headers["location"] == "/ui/"
+
+
 def test_health_needs_no_password():
     assert anonymous.get("/health").status_code == 200
 
