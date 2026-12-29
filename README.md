@@ -5,7 +5,9 @@ An AI fitness assistant that turns plain-language workout logs into structured, 
 
 *"benched 135 lbs for 5 reps"* → `{exercise: "bench press", reps: 5, weight: 135, unit: "lb"}`
 
-**Status:** LLM service, tests, CI, a first eval and Postgres with migrations are done. Next: a web UI and a live deployment.
+**[Live demo](https://workout-assistant-q07p.onrender.com/ui/)**: type a workout and see the structured record. Nothing you enter is saved. It runs on a free plan that sleeps when idle, so the first load can take about a minute.
+
+**Status:** LLM service, tests, CI, a first eval, Postgres with migrations, a web UI and a live demo are done. Next: strict structured outputs.
 
 ## How it works
 
@@ -136,10 +138,10 @@ Settings are read once at startup, so restart the server after changing `.env`.
 - [x] Tests with a mocked LLM, run in CI on every pull request
 - [x] Eval set built from real logs, with per-field accuracy reported as a rate
 - [x] Postgres (Neon) with Alembic migrations
-- [ ] Web UI and a live deployment
+- [x] Web UI and a live deployment
 - [ ] Strict structured outputs, then the `AxB` prompt fix re-measured
 - [ ] Retrieval over a known exercise list and an agent that answers questions about your training history
 
 ## Stack
 
-Python · FastAPI · Pydantic · pydantic-settings · Instructor · OpenAI SDK · SQLAlchemy · Alembic · PostgreSQL (Neon) · SQLite · pytest · Docker · GitHub Actions
+Python · FastAPI · Pydantic · pydantic-settings · Instructor · OpenAI SDK · SQLAlchemy · Alembic · PostgreSQL (Neon) · SQLite · pytest · Gradio · Docker · Render · GitHub Actions
