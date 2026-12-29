@@ -5,11 +5,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 import main
+from auth import USERNAME
 from database import Base
 from workout_parser import ExerciseLLM, WorkoutLLM
 from instructor.core import InstructorRetryException
 
+AUTH = (USERNAME, "test-password")  # set in conftest.py
 client = TestClient(main.app)
+client.auth = AUTH
 
 
 @pytest.fixture
@@ -87,6 +90,7 @@ def test_create_workout_save_validation_error_returns_500(monkeypatch, memory_db
     monkeypatch.setattr(main.WorkoutOut, "model_validate", lambda obj: real_validate({}))
 
     server_errors_as_500 = TestClient(main.app, raise_server_exceptions=False)
+    server_errors_as_500.auth = AUTH
     response = server_errors_as_500.post("/workouts", json={"text":"3x8 squat 60kg"})
 
     assert response.status_code == 500
