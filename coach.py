@@ -301,10 +301,10 @@ class Coach:
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())},
             *({"role": m["role"], "content": m["content"]} for m in history),
-            {"role": "user", "content": message},
+            {"role": "user", "content": _without_next_question(message)},
         ]
-        # Code already answers "what is next?" in this message. With the tool on offer, the LLM
-        # called only that one and forgot to save the program next to the question.
+        # Code already answers "what is next?" in this message, so the LLM gets neither the question
+        # nor the tool. With them it answered that part and forgot to save the program next to it.
         tools = [t for t in TOOLS if not (turn.wants_next and t["function"]["name"] == "get_next_exercise")]
         calls_left = MAX_TOOL_CALLS
         while True:
@@ -445,6 +445,12 @@ class Coach:
         if sessions:
             text += f" Son seferinde: {_set_text(sessions[-1].top_set.weight_kg, sessions[-1].top_set.reps)}."
         return text
+
+
+def _without_next_question(message: str) -> str:
+    parts = re.split(r"(?<=[.!?,;\n])\s+", message)
+    kept = [p for p in parts if not NEXT.search(clean(p)) or find_in_text(p) or re.search(r"\d", p)]
+    return " ".join(kept) or message
 
 
 def _praises_a_drop(comment: str, turn: _Turn) -> bool:

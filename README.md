@@ -40,7 +40,7 @@ Example, with the demo's sample workouts:
 >
 > *(Up from the previous session, estimated 1RM +4.8%. Overall trend: rising. You are making good progress!)*
 
-**Eval:** 24 example chats, checked by code for the right tool, what was saved, the right numbers, no trend claim on too little data, and a referral for pain. `openai/gpt-oss-120b` passes 24/24. This is a first measurement, put together from partial runs because of the free quota; the details, and the bug it found, are in [eval/coach_results.md](eval/coach_results.md).
+**Eval:** 25 example chats, checked by code for the right tool, what was saved, the right numbers, no trend claim on too little data, and a referral for pain. `openai/gpt-oss-120b` passed **23/25 in one full run** (30 Dec 2026). One of the two misses was a correct answer that the check did not accept ("two sessions" written as a word). The other was a real bug: a program was not saved when the same message also asked what is next. It is fixed and passed three out of three repeats, but the full set has not been run again since. Details: [eval/coach_results.md](eval/coach_results.md).
 
 ## API
 

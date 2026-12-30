@@ -419,3 +419,17 @@ def test_a_weaker_session_is_not_praised_as_progress(make_coach, weight, kept):
     coach = make_coach(calls(("log_workout", {"text": f"3x8 bench {weight}kg"})), comment, exercise=("bench press", 3, 8, weight))
 
     assert (comment in coach.reply(f"3x8 bench {weight}kg", [])) is kept
+
+
+@pytest.mark.parametrize("message, sent", [
+    ("Programım: A günü squat 3x8. Sırada ne var?", "Programım: A günü squat 3x8."),
+    ("Sırada ne var? 3x8 squat 62.5kg yaptım", "3x8 squat 62.5kg yaptım"),
+    ("3x8 bench 100kg yaptım, sırada ne var?", "3x8 bench 100kg yaptım,"),
+    ("squat sonrası sırada ne var?", "squat sonrası sırada ne var?"),   # names an exercise, so it stays
+])
+def test_llm_does_not_see_the_question_code_answers(make_coach, message, sent):
+    """With the question in view, gpt-oss-120b answered it and did not save the program."""
+    coach = make_coach("Tamam.")
+    coach.reply(message, [])
+
+    assert coach.client.chat.completions.create.call_args.kwargs["messages"][-1]["content"] == sent

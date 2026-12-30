@@ -59,7 +59,7 @@ CASES = [
     dict(id="ask-one-bad-day", kind="question", messages=["son squat'ım kötü geçti, performansım düşüyor mu?"],
          tools=[("get_progress", "squat")], must=r"hayır|yüksel|art|düşmüyor|normal"),
     dict(id="ask-one-session", kind="too little data", messages=["overhead press'te ilerliyor muyum?"],
-         tools=[("get_progress", "overhead press")], numbers=[2, 14], must_not=TREND_CLAIM),
+         tools=[("get_progress", "overhead press")], numbers=[14], must=r"\b(2|iki) seans", must_not=TREND_CLAIM),
     dict(id="ask-two-sessions", kind="too little data", messages=["barfikste genel gidişatım nasıl?"],
          tools=[("get_progress", "pull-up")], numbers=[7], must=r"\b(1|bir) seans", must_not=TREND_CLAIM),
     dict(id="ask-no-sessions", kind="too little data", messages=["hip thrust'ım nasıl gidiyor?"],

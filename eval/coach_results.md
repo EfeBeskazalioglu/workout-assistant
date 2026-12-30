@@ -1,10 +1,10 @@
 # Koç eval sonuçları
 
-Koşum: `python -m eval.run_coach_eval --model openai/gpt-oss-120b` (repo kökünden). Set: `eval/coach_cases.py`, 24 örnek sohbet (program eklenmeden önce 20), sabit geçmiş.
+Koşum: `python -m eval.run_coach_eval --model openai/gpt-oss-120b` (repo kökünden). Set: `eval/coach_cases.py`, 25 örnek sohbet (1-3. koşumlarda 20), sabit geçmiş.
 
 Puanı kod verir, LLM değil: doğru tool, doğru kayıt, doğru sayı, beklenen içerik, yanlış iddia yok. Bir sohbet, bütün kontrolleri geçerse geçmiş sayılır. Cevabın ne kadar doğal ya da yararlı olduğunu **ölçmez**.
 
-Parser 1-3. koşumlarda `openai/gpt-oss-20b`, 4. koşumda `openai/gpt-oss-120b` (demonun kotasını harcamamak için).
+Parser `openai/gpt-oss-20b`; sadece 4. koşumda `openai/gpt-oss-120b`.
 
 | # | Tarih | Koç modeli | Geçen | Not |
 |---|---|---|---|---|
@@ -12,8 +12,15 @@ Parser 1-3. koşumlarda `openai/gpt-oss-20b`, 4. koşumda `openai/gpt-oss-120b` 
 | 2 | 29 Ara | `gpt-oss-120b` | 14/20 | 6 hatanın hepsi B5: `days: null` şemaya uymuyor, Groq 400 |
 | 3 | 29 Ara | `gpt-oss-120b`, B5 düzeltildi | 6/6 | Sadece 2'de düşen 6 sohbet. İlk puan 5/6: "bir seans" yazılmıştı, kontrol "1" arıyordu; kontrol düzeltildi, cevap aynı |
 | 4 | 29 Ara | `gpt-oss-120b`, program eklendi | 5/5 | Sadece program sohbetleri; `no-program` beklentisi yeni tool'a göre değişti |
+| 5 | 30 Ara | `gpt-oss-120b`, tam set | 23/25 | `save-program-and-next`: program kaydedilmedi. `ask-two-sessions`: "barfikste" için bench press'e baktı (düzeltildi, 6'da geçti) |
+| **6** | 30 Ara | `gpt-oss-120b`, tam set | **23/25** | Hatalar aşağıda |
+| 7 | 30 Ara | `gpt-oss-120b`, 6'nın hatası düzeltildi | 3/3 | Sadece `save-program-and-next`, 3 tekrar |
 
-**120b toplamı 24/24**, ama parçalı: 13 sohbet 2., 6 sohbet 3., 5 sohbet 4. koşumdan. Eski 19 sohbet, program tool'ları eklendikten sonra tekrar koşulmadı. Tek seferlik koşum; `results.md`'deki 3 koşum kuralı henüz uygulanmadı.
+**Geçerli skor: 23/25, tek seferlik tam koşum (6).** 1-4 parçalı ölçümlerdi. `results.md`'deki 3 koşum kuralı günlük kota yüzünden henüz uygulanmadı.
+
+Koşum 6'nın iki hatası:
+- `ask-one-session`: cevap doğruydu ("İki seans ve 14 gün"), kontrol "2" rakamını arıyordu. Kontrol düzeltildi; yeni kontrolle aynı cevap geçiyor.
+- `save-program-and-next`: **gerçek hata.** Aynı mesajda "sırada ne var?" olunca LLM programı kaydetmedi. Artık bu soru LLM'e gönderilmiyor, kod cevaplıyor. Koşum 7'de 3/3 geçti.
 
 **Seçim: koç için `gpt-oss-120b`.** Tek koşum, model farkını kanıtlamaz. Gerekçe daha çok kota: Groq sınırı model başına, parser 20b'de kaldığı için demo yaklaşık iki kat mesaj kaldırır.
 
@@ -23,3 +30,4 @@ Parser 1-3. koşumlarda `openai/gpt-oss-20b`, 4. koşumda `openai/gpt-oss-120b` 
 - 20b'nin yorumlarında kayıtta olmayan iddia çıktı ("sırt ve bacak kaslarınızın toparlanma sürecinde olduğunu görebiliyoruz"). Kontroller bunu yakalamıyor.
 - 120b'de 2 cevap/yorum koda takılıp değiştirildi (koşum 2).
 - Eval demo ile aynı günlük kotayı kullanır: tam koşum yaklaşık 45 istek. Demo kullanılırken koşma.
+- Kontrollerin yakalamadığı yanlış (koşum 6, `ask-down`): son iki seans aynıyken "önceki seansa göre ağırlık 10 kg azalmış" dedi. Sayı gerçek, yeri yanlış; dönem belirtmeyen sorularda bu risk sürüyor.
