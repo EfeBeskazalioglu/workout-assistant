@@ -381,3 +381,41 @@ def test_message_with_more_than_the_question_goes_to_the_llm(make_coach):
 ])
 def test_comment_addresses_the_user_as_sen(make_coach, comment, kept):
     assert (comment in make_coach(LOG, comment).reply("3x8 bench 100kg", [])) is kept
+
+
+def test_llm_can_only_save_when_code_answers_what_is_next(make_coach):
+    """gpt-oss-120b called only get_next_exercise here, and the program was lost."""
+    coach = make_coach(calls(("save_program", {"days": DAYS})), entries=[])
+    coach.reply(PROGRAM_TEXT + ". Sırada ne var?", [])
+
+    offered = [t["function"]["name"] for t in coach.client.chat.completions.create.call_args.kwargs["tools"]]
+    assert "save_program" in offered and "get_next_exercise" not in offered
+
+
+def test_program_that_was_not_saved_is_not_hidden(make_coach):
+    reply = make_coach("Programını tekrar yazar mısın?").reply(PROGRAM_TEXT + ". Sırada ne var?", [])
+
+    assert reply.startswith("Programını tekrar yazar mısın?")
+
+
+def test_progress_is_about_the_exercise_in_the_message(make_coach):
+    """gpt-oss-120b looked up bench press for "barfikste"."""
+    coach = make_coach(calls(("get_progress", {"exercise": "bench press"})), "Kaydın yok.")
+    coach.reply("barfikste genel gidişatım nasıl?", [])
+
+    assert tool_result(coach)["exercise"] == "pull-up"
+
+
+def test_follow_up_question_uses_the_exercise_the_llm_gives(make_coach):
+    coach = make_coach(calls(("get_progress", {"exercise": "bench press"})), "Sabit.")
+    coach.reply("peki son bir ayda?", [{"role": "user", "content": "bench'im nasıl?"}, {"role": "assistant", "content": "İyi."}])
+
+    assert tool_result(coach)["exercise"] == "bench press"
+
+
+@pytest.mark.parametrize("weight, kept", [(80, False), (100, True)])
+def test_a_weaker_session_is_not_praised_as_progress(make_coach, weight, kept):
+    comment = "Harika bir ilerleme, devam et!"
+    coach = make_coach(calls(("log_workout", {"text": f"3x8 bench {weight}kg"})), comment, exercise=("bench press", 3, 8, weight))
+
+    assert (comment in coach.reply(f"3x8 bench {weight}kg", [])) is kept

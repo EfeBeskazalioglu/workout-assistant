@@ -55,3 +55,11 @@ def test_unknown_exercise_suggests_close_names():
     with pytest.raises(UnknownExerciseError) as error:
         resolve_names(["zercher squat"], "zercher squat 3x8")
     assert "squat" in error.value.suggestions
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("barfikste nasılım", ["pull-up"]), ("squatta düştüm mü", ["squat"]), ("bench pressi yaptım", ["bench press"]),
+    ("front squatta", ["front squat"]), ("genel gidişatım nasıl", []), ("bacaklarım yoruldu", []),
+])
+def test_find_in_text_allows_turkish_suffixes(text, expected):
+    assert find_in_text(text) == expected

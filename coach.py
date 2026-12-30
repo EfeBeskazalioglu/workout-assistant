@@ -257,11 +257,14 @@ class Coach:
             answer = None
         if turn.logged:
             summary = " ".join(describe(p) for p in turn.progress)
-            if answer and (re.search(r"\d|kayded|kaydet", answer, re.IGNORECASE) or FORMAL.search(clean(answer))):
+            if answer and (re.search(r"\d|kayded|kaydet", answer, re.IGNORECASE) or FORMAL.search(clean(answer))
+                           or _praises_a_drop(answer, turn)):
                 logger.warning("coach comment dropped: %r", answer)
                 answer = None
             answer = f"{summary} {answer.strip()}" if answer else summary
-        elif turn.saved_program or (turn.wants_next and not turn.status and not turn.progress):
+        elif turn.saved_program or (
+            turn.wants_next and not turn.status and not turn.progress and not find_in_text(message)
+        ):
             answer = turn.saved_program
         elif not answer or not only_known_numbers(answer, turn.results + turn.user_texts) or _misses_period(answer, turn):
             logger.warning("coach reply replaced by code: %r", answer)
@@ -300,11 +303,14 @@ class Coach:
             *({"role": m["role"], "content": m["content"]} for m in history),
             {"role": "user", "content": message},
         ]
+        # Code already answers "what is next?" in this message. With the tool on offer, the LLM
+        # called only that one and forgot to save the program next to the question.
+        tools = [t for t in TOOLS if not (turn.wants_next and t["function"]["name"] == "get_next_exercise")]
         calls_left = MAX_TOOL_CALLS
         while True:
             self.before_call()
             response = self.client.chat.completions.create(
-                model=self.model, messages=messages, tools=TOOLS, temperature=0,
+                model=self.model, messages=messages, tools=tools, temperature=0,
                 tool_choice="auto" if calls_left > 0 else "none",
             )
             answer = response.choices[0].message
@@ -382,6 +388,9 @@ class Coach:
         name = match_exercise(exercise)
         if name is None:
             return {"unknown_exercise": exercise, "suggestions": suggest(exercise)}
+        written = find_in_text(turn.user_texts[-1])
+        if len(written) == 1:
+            name = written[0]  # the user's word wins over the LLM's reading of it
         since = date.today() - timedelta(days=days) if isinstance(days, int) and 0 < days < 10000 else None
         progress = get_progress(turn.store.load_entries(), name, since)
         turn.progress.append(progress)
@@ -436,6 +445,11 @@ class Coach:
         if sessions:
             text += f" Son seferinde: {_set_text(sessions[-1].top_set.weight_kg, sessions[-1].top_set.reps)}."
         return text
+
+
+def _praises_a_drop(comment: str, turn: _Turn) -> bool:
+    went_down = any(p.vs_previous and p.vs_previous.direction == "down" for p in turn.progress)
+    return went_down and bool(re.search(r"\b(ilerle|art|guclen|yuksel|gelis)\w*", clean(comment)))
 
 
 def _misses_period(answer: str, turn: _Turn) -> bool:
