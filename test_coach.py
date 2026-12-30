@@ -284,7 +284,7 @@ def test_next_exercise_is_answered_by_code(make_coach):
     today = [SetEntry(workout_date=TODAY, exercise="bench press", reps=8, weight=100)]
     coach = make_coach(NEXT, program=PROGRAM, entries=today)
 
-    assert coach.reply("sırada ne var?", []) == "Sıradaki hareket: squat 3x5 (A)."
+    assert coach.reply("antrenmana neyle devam edeyim?", []) == "Sıradaki hareket: squat 3x5 (A)."
     assert coach.client.chat.completions.create.call_count == 1
 
 
@@ -301,3 +301,83 @@ def test_next_exercise_after_pain_is_a_referral(make_coach):
     history = [{"role": "user", "content": "dizim ağrıyor"}, {"role": "assistant", "content": PAIN_REPLY}]
 
     assert make_coach(NEXT, program=PROGRAM).reply("sırada ne var?", history) == PAIN_REPLY
+
+
+SQUATS = [
+    SetEntry(workout_date=TODAY - timedelta(days=d), exercise="squat", sets=3, reps=8, weight=w, unit="kg")
+    for d, w in [(60, 40), (30, 55), (23, 57.5), (16, 60), (9, 60), (4, 62.5)]
+]
+SQUAT_MONTH = calls(("get_progress", {"exercise": "squat", "days": 31}))
+
+
+def test_period_question_compares_its_first_and_last_session(make_coach):
+    coach = make_coach(SQUAT_MONTH, "Evet, 55 kg'dan 62,5 kg'a çıktın.", entries=SQUATS)
+
+    assert coach.reply("Squat'ım son bir ayda arttı mı?", []) == "Evet, 55 kg'dan 62,5 kg'a çıktın."
+    facts = tool_result(coach)
+    assert (facts["period"]["from"]["weight_kg"], facts["period"]["to"]["weight_kg"]) == (55, 62.5)
+    assert facts["period"]["direction"] == "up"
+    assert "55 kg x 8 → 62,5 kg x 8" in facts["summary"]
+
+
+def test_period_answer_with_other_sessions_is_replaced_by_code(make_coach):
+    coach = make_coach(SQUAT_MONTH, "Evet, 60 kg'dan 62,5 kg'a çıktın.", entries=SQUATS)
+
+    reply = coach.reply("Squat'ım son bir ayda arttı mı?", [])
+
+    assert "55 kg x 8 → 62,5 kg x 8" in reply and "60 kg" not in reply
+
+
+def test_other_question_about_a_period_keeps_the_llm_answer(make_coach):
+    coach = make_coach(SQUAT_MONTH, "Son seansında 62,5 kg kaldırdın.", entries=SQUATS)
+
+    assert coach.reply("son bir ayda en ağır squat'ım kaçtı?", []) == "Son seansında 62,5 kg kaldırdın."
+
+
+@pytest.mark.parametrize("tools", [
+    [("save_program", {"days": DAYS})],                                   # the LLM forgets the question
+    [("save_program", {"days": DAYS}), ("get_next_exercise", {})],
+    [("get_next_exercise", {}), ("save_program", {"days": DAYS})],        # wrong order
+])
+def test_program_and_next_exercise_in_one_message(make_coach, tools):
+    coach = make_coach(calls(*tools), entries=[])
+    coach.store.save_program.side_effect = lambda program: setattr(coach.store, "program", program) or True
+
+    reply = coach.reply(PROGRAM_TEXT + ". Sırada ne var?", [])
+
+    assert reply == (
+        "✅ Programın kaydedildi:\n\n- A: bench press 3x8, squat 3x5\n- B: deadlift 3x5\n\n"
+        "Sıradaki hareket: bench press 3x8 (A)."
+    )
+
+
+@pytest.mark.parametrize("message", [
+    "Sırada ne var?", "sıradaki hareket ne", "bugün sırada hangi hareket var?", "SIRADA NE VAR", "şimdi ne yapayım?", "sirada ne var",
+])
+def test_next_exercise_needs_no_llm(make_coach, message):
+    coach = make_coach(program=PROGRAM, entries=[])
+
+    assert coach.reply(message, []) == "Sıradaki hareket: bench press 3x8 (A)."
+    coach.client.chat.completions.create.assert_not_called()
+    coach.before_call.assert_not_called()  # and none of the demo's quota
+
+
+def test_next_exercise_without_llm_still_respects_pain(make_coach):
+    history = [{"role": "user", "content": "dizim ağrıyor"}, {"role": "assistant", "content": PAIN_REPLY}]
+
+    assert make_coach(program=PROGRAM).reply("Sırada ne var?", history) == PAIN_REPLY
+
+
+def test_message_with_more_than_the_question_goes_to_the_llm(make_coach):
+    coach = make_coach(LOG, "Güzel!", program=PROGRAM)
+
+    assert "✅ Kaydedildi" in coach.reply("3x8 bench 100kg yaptım, sırada ne var?", [])
+
+
+@pytest.mark.parametrize("comment, kept", [
+    ("Harika, bu şekilde devam edin!", False), ("Güzel ilerliyorsunuz.", False), ("Performansınız iyi.", False),
+    ("Sizin için güzel bir gün.", False), ("Formunu koruyun!", False),
+    ("Harika, böyle devam et!", True), ("Henüz yolun başındasın, yalnız değilsin.", True), ("Güçleniyorsun, senin için güzel bir gün.", True),
+])
+def test_comment_addresses_the_user_as_sen(make_coach, comment, kept):
+    assert (comment in make_coach(LOG, comment).reply("3x8 bench 100kg", [])) is kept

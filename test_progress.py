@@ -109,3 +109,18 @@ def test_compare_keeps_rpe():
     p = get_progress([entry(0, 100, 8, rpe=9), entry(7, 100, 8, rpe=7)], "bench press")
     assert (p.vs_previous.old.rpe, p.vs_previous.new.rpe) == (9, 7)
     assert compare(p.vs_previous.old, p.vs_previous.new).direction == "same"
+
+
+def test_period_compares_its_first_and_last_session():
+    p = progress((0, 80, 8), (30, 100, 8), (37, 105, 8), (50, 102.5, 8), since=DAY + timedelta(days=25))
+    assert (p.period.old.weight_kg, p.period.new.weight_kg, p.period.percent) == (100, 102.5, 2.5)
+
+
+def test_short_period_does_not_ask_for_data_the_history_has():
+    p = progress((0, 80, 8), (30, 100, 8), (37, 105, 8), since=DAY + timedelta(days=25))
+    assert p.trend is None and (p.missing_sessions, p.missing_days) == (0, 0)
+
+
+def test_no_period_without_a_start_date_or_a_second_session():
+    assert progress((0, 80, 8), (30, 100, 8)).period is None
+    assert progress((0, 80, 8), (30, 100, 8), since=DAY + timedelta(days=25)).period is None
