@@ -219,3 +219,6 @@ __marimo__/
 
 
 workouts.db
+
+# Vectors kept between runs of the retrieval eval
+eval/.cache/

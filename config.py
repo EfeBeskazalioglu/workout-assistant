@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     timeout: float = Field(default=15)
     app_password: SecretStr | None = None
     demo_mode: bool = False
+    # Embeddings for the coach's sources (Workers AI)
+    cloudflare_account_id: str | None = None
+    cloudflare_api_token: SecretStr | None = None
     model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True)
 
     @model_validator(mode="after")
