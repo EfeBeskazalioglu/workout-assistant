@@ -12,7 +12,7 @@ from instructor.core import InstructorRetryException
 from openai import OpenAI, OpenAIError
 from pydantic import ValidationError
 
-from exercises import UnknownExerciseError, find_in_text, match_exercise, suggest
+from exercises import UnknownExerciseError, clean, find_in_text, match_exercise, suggest
 from progress import Change, Progress, SetEntry, get_progress, missing_fields
 from program import Program, exercise_text, next_exercise, program_text, with_standard_names
 from rate_limit import RateLimitError
@@ -26,6 +26,7 @@ MAX_HISTORY = 10
 
 SYSTEM_PROMPT = """You are a strength training coach inside a workout log. Today is {today}.
 Always answer in Turkish, in 1-4 short plain sentences, without lists or headings.
+Address the user informally as "sen", never as "siz".
 
 Tools:
 - The user reports sets they did: call log_workout.
@@ -37,6 +38,7 @@ Tools:
 Rules:
 - Every number you say must come from a tool result or from the user. Never calculate or estimate one.
 - "summary" already says the main result correctly. Do not contradict it.
+- "period" is the first session of the asked period against its last one. Use it for questions about a period.
 - "vs_previous" is only the previous session. Speak of a trend only when "trend" is present.
 - When "trend" is null, say there is not enough data yet and how many more sessions and days are needed ("needed").
 - One weaker session is normal. Do not call it a decline.
@@ -53,7 +55,7 @@ Rules:
 # an older question again. So this call sees neither the chat nor the raw numbers' names.
 COMMENT_PROMPT = """You are a strength training coach. The user logged a workout and already sees the summary below.
 Add one short, friendly sentence in Turkish that interprets it. {effort}
-Do not use any digits, do not repeat the summary, do not say
+Address the user informally as "sen" ("devam et", never "devam edin"). Do not use any digits, do not repeat the summary, do not say
 whether it was saved, do not call one weaker session a decline, and do not say what to do next."""
 
 TOOLS = [
@@ -71,7 +73,7 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "exercise": {"type": "string"},
             # null allowed: gpt-oss-120b sends it, and Groq rejects a call that does not fit the schema
-            "days": {"type": ["integer", "null"], "description": "Only look at the last N days. Leave out for the whole history."},
+            "days": {"type": ["integer", "null"], "description": "Only look at the last N days; a month is 31. Leave out for the whole history."},
         }, "required": ["exercise"]},
     }},
     {"type": "function", "function": {
@@ -105,6 +107,16 @@ PAIN_REPLY = (
 )
 NO_ANSWER = "Bunu kayıtlarından doğrulayamadım. Hangi egzersizi sorduğunu yazarsan geçmişine bakabilirim."
 NO_PROGRAM = "Kayıtlı bir programın yok. Kendi programını gün gün yazarsan kaydederim ve sıradaki hareketi söylerim."
+# These work on clean() text: lowercase, without Turkish accents
+NEXT = re.compile(
+    r"\bsirada(ki)?\b.*\b(ne|hangi|hareket\w*|egzersiz\w*|antrenman\w*)\b|\b(ne|hangi)\b.*\bsirada\b"
+    r"|\bsimdi (ne|hangi \w+) (yap|calis)\w*"
+)
+CHANGE_QUESTION = re.compile(r"\b(art|dus|azal|gelis|ilerle|yuksel|degis|guclen)\w*")
+FORMAL = re.compile(  # "siz" forms: performansınız, ilerliyorsunuz, koruyun, devam edin
+    r"\b(?!henuz\b|yalniz)(siz(in|e|i|den|de|inle)?|\w+(niz|nuz|siniz|sunuz)(i|u|a|e|in|un|da|de|dan|den|la|le)?|\w+y[iu]n"
+    r"|edin|olun|yapin|tutun|alin|cikin|bakin|calisin|verin|gidin)\b"
+)
 FIELD_NAMES = {"weight": "ağırlık", "reps": "tekrar"}
 
 
@@ -130,12 +142,17 @@ def change_facts(change: Change | None) -> dict | None:
 def progress_facts(progress: Progress) -> dict:
     """What the LLM gets to see. Small, because every token counts against the free quota."""
     needed = None
-    if progress.trend is None:
+    if progress.missing_sessions or progress.missing_days:
         needed = {
             "more_sessions": progress.missing_sessions,
             "more_days": progress.missing_days,
             "more_weeks": math.ceil(progress.missing_days / 7),
         }
+    if progress.since:
+        # Without the other comparisons: the LLM took the trend's numbers for the period's
+        changes = {"period": change_facts(progress.period), "trend": progress.trend and progress.trend.direction}
+    else:
+        changes = {"vs_previous": change_facts(progress.vs_previous), "trend": change_facts(progress.trend)}
     return {
         "exercise": progress.exercise,
         "summary": describe(progress),
@@ -143,36 +160,43 @@ def progress_facts(progress: Progress) -> dict:
         "last_sessions": [
             {**s.top_set.model_dump(mode="json"), "volume_kg": s.volume_kg} for s in progress.sessions[-4:]
         ],
-        "vs_previous": change_facts(progress.vs_previous),
-        "trend": change_facts(progress.trend),
+        **changes,
         "needed": needed,
     }
+
+
+def _change_text(change: Change) -> str:
+    words = {"up": "arttı", "same": "aynı", "down": "düştü", "mixed": "ağırlık ve tekrar ters yönde değişti"}
+    percent = f", tahmini 1RM %{_number(abs(change.percent))}" if change.percent else ""
+    return (
+        f"{words[change.direction]} ({_set_text(change.old.weight_kg, change.old.reps)} → "
+        f"{_set_text(change.new.weight_kg, change.new.reps)}{percent})"
+    )
 
 
 def describe(progress: Progress) -> str:
     """The same facts written by code, for when the LLM can't be used."""
     name = progress.exercise.capitalize()
-    if not progress.sessions:
+    count = len(progress.sessions)
+    if progress.since and count < 2:
+        lines = [f"{name}: bu dönemde {'tek seansın var, karşılaştırma yapılamıyor' if count else 'kaydın yok'}."]
+    elif progress.period:
+        lines = [f"{name}: bu dönemin ilk seansından sonuncusuna {_change_text(progress.period)}, toplam {count} seans."]
+    elif not count:
         return f"{name} için henüz karşılaştırılabilir kaydın yok."
-    if progress.vs_previous is None:
+    elif progress.vs_previous is None:
         lines = [f"{name}: ilk kaydın, başlangıç noktan bu."]
     else:
-        change = progress.vs_previous
-        words = {"up": "arttı", "same": "aynı", "down": "düştü", "mixed": "ağırlık ve tekrar ters yönde değişti"}
-        percent = f", tahmini 1RM %{_number(abs(change.percent))}" if change.percent else ""
-        lines = [
-            f"{name}: önceki seansa göre {words[change.direction]} "
-            f"({_set_text(change.old.weight_kg, change.old.reps)} → {_set_text(change.new.weight_kg, change.new.reps)}{percent})."
-        ]
+        lines = [f"{name}: önceki seansa göre {_change_text(progress.vs_previous)}."]
+    needed = [
+        f"{count} {unit}"
+        for count, unit in ((progress.missing_sessions, "seans"), (progress.missing_days, "gün"))
+        if count
+    ]
     if progress.trend:
         words = {"up": "yükseliyor", "same": "sabit", "down": "düşüyor", "mixed": "net değil"}
         lines.append(f"Genel gidişat: {words[progress.trend.direction]}.")
-    else:
-        needed = [
-            f"{count} {unit}"
-            for count, unit in ((progress.missing_sessions, "seans"), (progress.missing_days, "gün"))
-            if count
-        ]
+    elif needed:
         lines.append(f"Gidişatı yorumlamak için {' ve '.join(needed)} daha gerekiyor.")
     return " ".join(lines)
 
@@ -195,7 +219,8 @@ class _Turn:
         self.user_texts = user_texts
         self.store = store
         self.in_pain = any(PAIN.search(text) for text in user_texts)
-        self.answer = ""                      # a complete answer by code, no LLM text needed
+        self.saved_program = ""               # written by code after save_program
+        self.wants_next = bool(NEXT.search(clean(user_texts[-1])))
         self.logged = False
         self.status = ""                      # written by code, shown above the reply
         self.results: list[str] = []          # tool results as the LLM saw them
@@ -221,6 +246,8 @@ class Coach:
         turn = _Turn([m["content"] for m in history if m["role"] == "user"] + [message], store)
         if PAIN.search(message):
             return self._reply_to_pain(message, turn)
+        if turn.wants_next and not re.search(r"\d", message) and not find_in_text(message):
+            return self._next_text(turn)  # nothing else in the message: code answers, no LLM call
         try:
             answer = self._run(message, history, turn)
         except (OpenAIError, RateLimitError) as e:
@@ -230,17 +257,19 @@ class Coach:
             answer = None
         if turn.logged:
             summary = " ".join(describe(p) for p in turn.progress)
-            if answer and re.search(r"\d|kayded|kaydet", answer, re.IGNORECASE):
+            if answer and (re.search(r"\d|kayded|kaydet", answer, re.IGNORECASE) or FORMAL.search(clean(answer))
+                           or _praises_a_drop(answer, turn)):
                 logger.warning("coach comment dropped: %r", answer)
                 answer = None
             answer = f"{summary} {answer.strip()}" if answer else summary
-            answer = "\n\n".join(part for part in (answer, self._next_after_log(turn)) if part)
-        elif turn.answer and answer == turn.answer:
-            pass  # written by code
-        elif not answer or not only_known_numbers(answer, turn.results + turn.user_texts):
+        elif turn.saved_program or (
+            turn.wants_next and not turn.status and not turn.progress and not find_in_text(message)
+        ):
+            answer = turn.saved_program
+        elif not answer or not only_known_numbers(answer, turn.results + turn.user_texts) or _misses_period(answer, turn):
             logger.warning("coach reply replaced by code: %r", answer)
-            answer = " ".join(describe(p) for p in turn.progress) or turn.answer or (NO_ANSWER if not turn.status else "")
-        return "\n\n".join(part for part in (turn.status, answer) if part)
+            answer = " ".join(describe(p) for p in turn.progress) or (NO_ANSWER if not turn.status else "")
+        return "\n\n".join(part for part in (turn.status, answer, self._next_part(turn)) if part)
 
     def _reply_to_pain(self, message: str, turn: _Turn) -> str:
         """No LLM comment here. A workout in the same message is still logged."""
@@ -272,13 +301,16 @@ class Coach:
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())},
             *({"role": m["role"], "content": m["content"]} for m in history),
-            {"role": "user", "content": message},
+            {"role": "user", "content": _without_next_question(message)},
         ]
+        # Code already answers "what is next?" in this message, so the LLM gets neither the question
+        # nor the tool. With them it answered that part and forgot to save the program next to it.
+        tools = [t for t in TOOLS if not (turn.wants_next and t["function"]["name"] == "get_next_exercise")]
         calls_left = MAX_TOOL_CALLS
         while True:
             self.before_call()
             response = self.client.chat.completions.create(
-                model=self.model, messages=messages, tools=TOOLS, temperature=0,
+                model=self.model, messages=messages, tools=tools, temperature=0,
                 tool_choice="auto" if calls_left > 0 else "none",
             )
             answer = response.choices[0].message
@@ -302,8 +334,9 @@ class Coach:
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
             if turn.logged:
                 return self._comment(turn)
-            if turn.answer and not turn.progress:
-                return turn.answer
+            # A question that names exercises may still hold a program the LLM has to save
+            if turn.saved_program or (turn.wants_next and not turn.progress and not find_in_text(message)):
+                return None
 
     def _call_tool(self, name: str, arguments: str, turn: _Turn) -> dict:
         try:
@@ -355,6 +388,9 @@ class Coach:
         name = match_exercise(exercise)
         if name is None:
             return {"unknown_exercise": exercise, "suggestions": suggest(exercise)}
+        written = find_in_text(turn.user_texts[-1])
+        if len(written) == 1:
+            name = written[0]  # the user's word wins over the LLM's reading of it
         since = date.today() - timedelta(days=days) if isinstance(days, int) and 0 < days < 10000 else None
         progress = get_progress(turn.store.load_entries(), name, since)
         turn.progress.append(progress)
@@ -377,22 +413,30 @@ class Coach:
         saved = turn.store.save_program(program)
         title = "✅ Programın kaydedildi" if saved else "👀 Demo: programın sadece bu sohbette geçerli"
         turn.status = ""
-        turn.answer = f"{title}:\n\n{program_text(program)}"
+        turn.saved_program = f"{title}:\n\n{program_text(program)}"
         return {"saved_program": program.model_dump()}
 
     def _get_next_exercise(self, turn: _Turn) -> dict:
-        turn.answer = PAIN_REPLY if turn.in_pain else self._next_text(turn.store) or NO_PROGRAM
-        return {"answer": turn.answer}
+        """Only notes the question. The answer is written at the end, after a program or
+        workout in the same message is saved, whatever order the LLM calls the tools in."""
+        turn.wants_next = True
+        return {"note": "the app shows the next exercise itself"}
 
-    def _next_after_log(self, turn: _Turn) -> str:
-        return "" if turn.in_pain else self._next_text(turn.store)
+    def _next_part(self, turn: _Turn) -> str:
+        """The next exercise, when the user asked for it or just logged one of a program."""
+        if turn.wants_next and (turn.logged or not turn.status):
+            return self._next_text(turn)
+        if turn.logged and not turn.in_pain and turn.store.load_program():
+            return self._next_text(turn)
+        return ""
 
-    def _next_text(self, store: Store) -> str:
-        """What comes next in the program, or "" when there is none."""
-        program = store.load_program()
+    def _next_text(self, turn: _Turn) -> str:
+        if turn.in_pain:
+            return PAIN_REPLY
+        program = turn.store.load_program()
         if program is None:
-            return ""
-        entries = store.load_entries()
+            return NO_PROGRAM
+        entries = turn.store.load_entries()
         coming = next_exercise(program, entries, date.today())
         if coming.exercise is None:
             return f"Programında bugünkü hareketler bitti ({coming.day}). Sonraki antrenman: {coming.following_day}."
@@ -401,6 +445,29 @@ class Coach:
         if sessions:
             text += f" Son seferinde: {_set_text(sessions[-1].top_set.weight_kg, sessions[-1].top_set.reps)}."
         return text
+
+
+def _without_next_question(message: str) -> str:
+    parts = re.split(r"(?<=[.!?,;\n])\s+", message)
+    kept = [p for p in parts if not NEXT.search(clean(p)) or find_in_text(p) or re.search(r"\d", p)]
+    return " ".join(kept) or message
+
+
+def _praises_a_drop(comment: str, turn: _Turn) -> bool:
+    went_down = any(p.vs_previous and p.vs_previous.direction == "down" for p in turn.progress)
+    return went_down and bool(re.search(r"\b(ilerle|art|guclen|yuksel|gelis)\w*", clean(comment)))
+
+
+def _misses_period(answer: str, turn: _Turn) -> bool:
+    """Whether the answer to "did it go up this month?" leaves out the period's first or last set."""
+    if not CHANGE_QUESTION.search(clean(turn.user_texts[-1])):
+        return False
+    needed = {
+        top.weight_kg or float(top.reps)
+        for p in turn.progress if p.period
+        for top in (p.period.old, p.period.new)
+    }
+    return not needed <= numbers_in(answer)
 
 
 def _unknown_text(error: UnknownExerciseError) -> str:

@@ -56,7 +56,10 @@ class Progress(BaseModel):
     sessions: list[Session]
     vs_previous: Change | None
     trend: Change | None
-    # What is still needed before a trend can be given; both 0 when there is one
+    # Only for a question about a period ("the last month"): its first session -> its last one
+    since: date | None = None
+    period: Change | None = None
+    # What the whole history still needs before a trend can be given
     missing_sessions: int
     missing_days: int
 
@@ -140,23 +143,29 @@ def _trend(sessions: list[Session]) -> Change:
     return compare(_best(tops[:-2]), _best(tops[-2:]), threshold=TREND_THRESHOLD)
 
 
+def _missing_for_trend(sessions: list[Session]) -> tuple[int, int]:
+    """Sessions and days that are still missing."""
+    span = (sessions[-1].workout_date - sessions[0].workout_date) if sessions else timedelta(0)
+    return max(0, MIN_TREND_SESSIONS - len(sessions)), max(0, MIN_TREND_DAYS - span.days)
+
+
 def get_progress(entries: list[SetEntry], exercise: str, since: date | None = None) -> Progress:
     """Progress of one exercise, given by its standard name. Older rows were saved
     before the exercise list existed, so stored names are matched here too."""
-    own = [
+    history = build_sessions([
         e.model_copy(update={"exercise": exercise})
         for e in entries
-        if (match_exercise(e.exercise) or e.exercise) == exercise and (since is None or e.workout_date >= since)
-    ]
-    sessions = build_sessions(own)
-    span = (sessions[-1].workout_date - sessions[0].workout_date) if sessions else timedelta(0)
-    missing_sessions = max(0, MIN_TREND_SESSIONS - len(sessions))
-    missing_days = max(0, MIN_TREND_DAYS - span.days)
+        if (match_exercise(e.exercise) or e.exercise) == exercise
+    ])
+    sessions = [s for s in history if since is None or s.workout_date >= since]
+    missing_sessions, missing_days = _missing_for_trend(history)
     return Progress(
         exercise=exercise,
         sessions=sessions,
         vs_previous=compare(sessions[-2].top_set, sessions[-1].top_set) if len(sessions) >= 2 else None,
-        trend=_trend(sessions) if not missing_sessions and not missing_days else None,
+        trend=_trend(sessions) if _missing_for_trend(sessions) == (0, 0) else None,
+        since=since,
+        period=compare(sessions[0].top_set, sessions[-1].top_set) if since and len(sessions) >= 2 else None,
         missing_sessions=missing_sessions,
         missing_days=missing_days,
     )

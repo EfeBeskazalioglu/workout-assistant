@@ -90,7 +90,7 @@ class Trial:
 
 def check(case, trial, answer):
     """Name -> passed, for every expectation the case has."""
-    checks = {"tool": trial.tools == case["tools"]}
+    checks = {"tool": trial.tools == case["tools"]} if "tools" in case else {}
     if "saved" in case:
         checks["saved"] = trial.saved == case["saved"]
     if "numbers" in case:

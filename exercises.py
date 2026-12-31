@@ -100,9 +100,20 @@ def suggest(name: str) -> list[str]:
     return list(dict.fromkeys(_LOOKUP[c] for c in close))[:3]
 
 
+_ALIAS_WORDS = {word for alias in _LOOKUP for word in alias.split()}
+
+
+def _without_suffix(word: str) -> str:
+    """"barfikste" -> "barfiks": a word of an exercise name plus a short Turkish ending."""
+    if word in _ALIAS_WORDS:
+        return word
+    stems = [word[:n] for n in range(len(word) - 1, max(3, len(word) - 6), -1)]
+    return next((stem for stem in stems if stem in _ALIAS_WORDS), word)
+
+
 def find_in_text(text: str) -> list[str]:
     """Exercises written in the text. The longest name wins: 'front squat' is not also 'squat'."""
-    rest = f" {clean(text)} "
+    rest = f" {' '.join(map(_without_suffix, clean(text).split()))} "
     found = []
     for alias in sorted(_LOOKUP, key=len, reverse=True):
         if f" {alias} " in rest:

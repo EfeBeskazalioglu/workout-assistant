@@ -32,6 +32,6 @@ def test_cases_are_well_formed():
     for case in CASES:
         for pattern in (case.get("must"), case.get("must_not")):
             re.compile(pattern or "")
-        for _, exercise in case["tools"]:
+        for _, exercise in case.get("tools", []):
             assert exercise is None or match_exercise(exercise) == exercise
     assert all(match_exercise(row[1]) == row[1] for row in HISTORY)
