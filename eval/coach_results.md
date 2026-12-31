@@ -15,12 +15,13 @@ Parser `openai/gpt-oss-20b`; sadece 4. koşumda `openai/gpt-oss-120b`.
 | 5 | 30 Ara | `gpt-oss-120b`, tam set | 23/25 | `save-program-and-next`: program kaydedilmedi. `ask-two-sessions`: "barfikste" için bench press'e baktı (düzeltildi, 6'da geçti) |
 | **6** | 30 Ara | `gpt-oss-120b`, tam set | **23/25** | Hatalar aşağıda |
 | 7 | 30 Ara | `gpt-oss-120b`, 6'nın hatası düzeltildi | 3/3 | Sadece `save-program-and-next`, 3 tekrar |
+| 8 | 31 Ara | `gpt-oss-120b`, kayıt zorunlu | 11/11 | Set dışı deneme: 7 farklı program cümlesi, ikisi 3'er kez. Sadece çağrı zorunluyken 6/8'di; tek tool ve ek talimatla 11/11 |
 
 **Geçerli skor: 23/25, tek seferlik tam koşum (6).** 1-4 parçalı ölçümlerdi. `results.md`'deki 3 koşum kuralı günlük kota yüzünden henüz uygulanmadı.
 
 Koşum 6'nın iki hatası:
 - `ask-one-session`: cevap doğruydu ("İki seans ve 14 gün"), kontrol "2" rakamını arıyordu. Kontrol düzeltildi; yeni kontrolle aynı cevap geçiyor.
-- `save-program-and-next`: **gerçek hata.** Aynı mesajda "sırada ne var?" olunca LLM programı kaydetmedi. Artık bu soru LLM'e gönderilmiyor, kod cevaplıyor. Koşum 7'de 3/3 geçti.
+- `save-program-and-next`: **gerçek hata.** Aynı mesajda "sırada ne var?" olunca LLM programı kaydetmedi. Önce soru LLM'den gizlendi ve koşum 7'de 3/3 geçti, ama canlı demoda LLM yine kaydetmeden "Programını aldım" dedi. Artık programı kod tanıyor ve `save_program` çağrısını zorunlu tutuyor (koşum 8). Ders: aynı cümleyi 3 kez denemek yetmiyor, farklı cümleler gerekiyor.
 
 **Seçim: koç için `gpt-oss-120b`.** Tek koşum, model farkını kanıtlamaz. Gerekçe daha çok kota: Groq sınırı model başına, parser 20b'de kaldığı için demo yaklaşık iki kat mesaj kaldırır.
 

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import date, timedelta
 
 from instructor.core import InstructorRetryException
-from openai import OpenAI, OpenAIError
+from openai import BadRequestError, OpenAI, OpenAIError
 from pydantic import ValidationError
 
 from exercises import UnknownExerciseError, clean, find_in_text, match_exercise, suggest
@@ -49,6 +49,11 @@ Rules:
 - Never say yourself which exercise comes next: only get_next_exercise knows.
 - For pain or injury give no training advice: tell the user to see a doctor or physiotherapist.
 """
+
+# Added when code sees that the message is a program, see _is_program
+SAVE_NOW = """
+The user's last message is their own training program, a plan and not a workout they did. Save all of it with
+save_program now and ask nothing. If it names no days, save it as one day called "Gün 1"."""
 
 # After a workout is logged, code writes the numbers and the LLM only adds a remark. In the first
 # live test it gave the trend's percentage as the change since the last session, and answered
@@ -106,11 +111,18 @@ PAIN_REPLY = (
     "bir doktora ya da fizyoterapiste görün."
 )
 NO_ANSWER = "Bunu kayıtlarından doğrulayamadım. Hangi egzersizi sorduğunu yazarsan geçmişine bakabilirim."
+PROGRAM_NOT_SAVED = "⚠️ Programın kaydedilemedi. Günleri ve hareketleri tek mesajda tekrar yazar mısın?"
 NO_PROGRAM = "Kayıtlı bir programın yok. Kendi programını gün gün yazarsan kaydederim ve sıradaki hareketi söylerim."
 # These work on clean() text: lowercase, without Turkish accents
 NEXT = re.compile(
     r"\bsirada(ki)?\b.*\b(ne|hangi|hareket\w*|egzersiz\w*|antrenman\w*)\b|\b(ne|hangi)\b.*\bsirada\b"
     r"|\bsimdi (ne|hangi \w+) (yap|calis)\w*"
+)
+DAY = re.compile(r"\b(gun(u|ler\w*)?|pazartesi|sali|carsamba|persembe|cuma|cumartesi|pazar)\b")
+# With one of these the message is a question, a request, a change or a finished workout
+NOT_A_PROGRAM = re.compile(
+    r"\b(nasil|yaz(ar|sana|abilir)|oner\w*|hazirla\w*|olustur\w*|cikar\w*|ekle\w*|degistir\w*|sil"
+    r"|yaptim|yaptik|kaldirdim|bitirdim|calistim)\b"
 )
 CHANGE_QUESTION = re.compile(r"\b(art|dus|azal|gelis|ilerle|yuksel|degis|guclen)\w*")
 FORMAL = re.compile(  # "siz" forms: performansınız, ilerliyorsunuz, koruyun, devam edin
@@ -220,6 +232,7 @@ class _Turn:
         self.store = store
         self.in_pain = any(PAIN.search(text) for text in user_texts)
         self.saved_program = ""               # written by code after save_program
+        self.must_save = _is_program(user_texts[-1])
         self.wants_next = bool(NEXT.search(clean(user_texts[-1])))
         self.logged = False
         self.status = ""                      # written by code, shown above the reply
@@ -251,9 +264,10 @@ class Coach:
         try:
             answer = self._run(message, history, turn)
         except (OpenAIError, RateLimitError) as e:
-            if not turn.results:
+            # A 400 on a forced call means the LLM did not make it
+            if not turn.results and not (turn.must_save and isinstance(e, BadRequestError)):
                 raise
-            logger.warning("coach reply failed after a tool call: %s", e)
+            logger.warning("coach reply failed: %s", e)
             answer = None
         if turn.logged:
             summary = " ".join(describe(p) for p in turn.progress)
@@ -262,6 +276,11 @@ class Coach:
                 logger.warning("coach comment dropped: %r", answer)
                 answer = None
             answer = f"{summary} {answer.strip()}" if answer else summary
+        elif turn.must_save and not turn.saved_program:
+            # The LLM's own text is not shown: it said it got a program that was not saved
+            logger.warning("program not saved: %r", answer)
+            turn.status = turn.status or PROGRAM_NOT_SAVED
+            answer = ""
         elif turn.saved_program or (
             turn.wants_next and not turn.status and not turn.progress and not find_in_text(message)
         ):
@@ -299,19 +318,24 @@ class Coach:
 
     def _run(self, message: str, history: list[dict], turn: _Turn) -> str | None:
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())},
+            {"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())
+             + (SAVE_NOW if turn.must_save else "")},
             *({"role": m["role"], "content": m["content"]} for m in history),
             {"role": "user", "content": _without_next_question(message)},
         ]
         # Code already answers "what is next?" in this message, so the LLM gets neither the question
         # nor the tool. With them it answered that part and forgot to save the program next to it.
         tools = [t for t in TOOLS if not (turn.wants_next and t["function"]["name"] == "get_next_exercise")]
+        if turn.must_save:
+            tools = [t for t in TOOLS if t["function"]["name"] == "save_program"]
         calls_left = MAX_TOOL_CALLS
         while True:
+            choice = "auto" if calls_left > 0 else "none"
+            if turn.must_save:
+                choice = {"type": "function", "function": {"name": "save_program"}}
             self.before_call()
             response = self.client.chat.completions.create(
-                model=self.model, messages=messages, tools=tools, temperature=0,
-                tool_choice="auto" if calls_left > 0 else "none",
+                model=self.model, messages=messages, tools=tools, temperature=0, tool_choice=choice,
             )
             answer = response.choices[0].message
             if not answer.tool_calls or calls_left <= 0:
@@ -335,7 +359,9 @@ class Coach:
             if turn.logged:
                 return self._comment(turn)
             # A question that names exercises may still hold a program the LLM has to save
-            if turn.saved_program or (turn.wants_next and not turn.progress and not find_in_text(message)):
+            if turn.saved_program or (turn.must_save and (turn.status or calls_left <= 0)):
+                return None
+            if turn.wants_next and not turn.progress and not find_in_text(message):
                 return None
 
     def _call_tool(self, name: str, arguments: str, turn: _Turn) -> dict:
@@ -445,6 +471,16 @@ class Coach:
         if sessions:
             text += f" Son seferinde: {_set_text(sessions[-1].top_set.weight_kg, sessions[-1].top_set.reps)}."
         return text
+
+
+def _is_program(message: str) -> bool:
+    """Whether the message is the user's own program. Then saving it is not left to the LLM."""
+    text = clean(_without_next_question(message))
+    if "?" in _without_next_question(message) or NOT_A_PROGRAM.search(text) or CHANGE_QUESTION.search(text):
+        return False
+    if re.search(r"\d\s*(kg|lb)\b", text) or len(find_in_text(text)) < 2:
+        return False
+    return bool(re.search(r"\bprogram", text)) or len(DAY.findall(text)) >= 2
 
 
 def _without_next_question(message: str) -> str:
