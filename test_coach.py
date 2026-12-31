@@ -3,10 +3,11 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
-from openai import OpenAIError
+from openai import BadRequestError, OpenAIError
 
-from coach import MAX_TOOL_CALLS, NO_PROGRAM, PAIN_REPLY, Coach, only_known_numbers
+from coach import MAX_TOOL_CALLS, NO_PROGRAM, PAIN_REPLY, PROGRAM_NOT_SAVED, SAVE_NOW, Coach, only_known_numbers
 from exercises import UnknownExerciseError
 from progress import SetEntry
 from program import Program
@@ -392,10 +393,12 @@ def test_llm_can_only_save_when_code_answers_what_is_next(make_coach):
     assert "save_program" in offered and "get_next_exercise" not in offered
 
 
-def test_program_that_was_not_saved_is_not_hidden(make_coach):
-    reply = make_coach("Programını tekrar yazar mısın?").reply(PROGRAM_TEXT + ". Sırada ne var?", [])
-
-    assert reply.startswith("Programını tekrar yazar mısın?")
+@pytest.mark.parametrize("ending", ["", ". Sırada ne var?"])
+@pytest.mark.parametrize("answer", ["Programını aldım. Şimdi ne yapmak istersin?", BadRequestError(
+    "tool_use_failed", response=httpx.Response(400, request=httpx.Request("POST", "http://test")), body=None)])
+def test_program_that_was_not_saved_is_said_so(make_coach, answer, ending):
+    """Live, gpt-oss-120b said it got the program without saving it."""
+    assert make_coach(answer).reply(PROGRAM_TEXT + ending, []) == PROGRAM_NOT_SAVED
 
 
 def test_progress_is_about_the_exercise_in_the_message(make_coach):
@@ -433,3 +436,43 @@ def test_llm_does_not_see_the_question_code_answers(make_coach, message, sent):
     coach.reply(message, [])
 
     assert coach.client.chat.completions.create.call_args.kwargs["messages"][-1]["content"] == sent
+
+
+FORCED = {"type": "function", "function": {"name": "save_program"}}
+
+
+@pytest.mark.parametrize("message, forced", [
+    (PROGRAM_TEXT, True), (PROGRAM_TEXT + ". Sırada ne var?", True),
+    ("Pazartesi squat 3x8, bench 3x8. Perşembe deadlift 3x5", True),
+    ("programım squat, bench ve deadlift", True),
+    ("Pazartesi squat 3x8 100kg, salı bench 3x8 80kg yaptım", False),
+    ("bugün squat 3x8, bench 3x8", False),
+    ("programımdaki squat ve bench nasıl gidiyor?", False),
+    ("programımda squat ve bench arttı mı", False),
+    ("squat ve bench içeren bir program yazar mısın", False),
+    ("programımdan squat ve bench'i çıkar", False),
+])
+def test_a_written_program_must_be_saved(make_coach, message, forced):
+    coach = make_coach("Tamam.")
+    coach.reply(message, [])
+
+    choice = coach.client.chat.completions.create.call_args.kwargs["tool_choice"]
+    assert choice == (FORCED if forced else "auto")
+
+
+def test_program_the_llm_misread_is_asked_again(make_coach):
+    incomplete = calls(("save_program", {"days": DAYS[:1]}))   # day B is missing
+    coach = make_coach(incomplete, calls(("save_program", {"days": DAYS})), entries=[])
+
+    assert coach.reply(PROGRAM_TEXT, []).startswith("✅ Programın kaydedildi")
+    assert coach.client.chat.completions.create.call_args.kwargs["tool_choice"] == FORCED
+
+
+def test_forced_save_offers_only_that_tool_and_says_why(make_coach):
+    """gpt-oss-120b tried log_workout for "Push günü: ..." and asked for a day name instead of saving."""
+    coach = make_coach("Tamam.")
+    coach.reply("Push günü: bench 3x8. Pull günü: barfiks 3x6", [])
+
+    sent = coach.client.chat.completions.create.call_args.kwargs
+    assert [t["function"]["name"] for t in sent["tools"]] == ["save_program"]
+    assert SAVE_NOW in sent["messages"][0]["content"]
