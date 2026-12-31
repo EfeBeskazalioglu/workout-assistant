@@ -1,3 +1,4 @@
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import JSON,create_engine,ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column,sessionmaker,relationship
 from datetime import date
@@ -38,3 +39,14 @@ class ProgramDB(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     created_on: Mapped[date]
     days: Mapped[list] = mapped_column(JSON)
+
+class KnowledgeChunkDB(Base):
+    """A piece of a paper in sources/ with its vector. Filled by load_knowledge.py."""
+    __tablename__ = "knowledge_chunks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[str]
+    section: Mapped[str]
+    text: Mapped[str]
+    embedding: Mapped[list] = mapped_column(Vector(1024).with_variant(JSON(), "sqlite"))
+    version: Mapped[str]  # hash of all texts and vectors, to see whether they changed
